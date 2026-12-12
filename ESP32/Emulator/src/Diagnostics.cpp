@@ -2,7 +2,7 @@
 // Diagnostics.cpp — implementacja "czarnej skrzynki" magistrali
 // =============================================================================
 #include "Diagnostics.h"
-#include "Config.h"   // Serial -> WiFiLogger: komunikaty trafiaja tez do czarnej skrzynki
+#include "Config.h"   // Serial -> Logger: komunikaty trafiaja tez do czarnej skrzynki
 #include <esp_attr.h>
 
 namespace Diagnostics {

@@ -148,8 +148,7 @@ constexpr const char* PREFS_NAMESPACE = "unilink";
 
 constexpr bool DEBUG_VERBOSE = false;
 
-// Konfiguracja ENABLE_WIFI (0 = WiFi/BT wylaczone) znajduje sie w WiFiLogger.h.
-#include "WiFiLogger.h"
-#define Serial WiFiLogger
+#include "Logger.h"
+#define Serial Logger
 
 #endif // CONFIG_H

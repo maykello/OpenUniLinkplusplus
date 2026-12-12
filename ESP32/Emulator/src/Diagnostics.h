@@ -34,7 +34,7 @@ void recordNote(const char* note);
 void dump(const char* reason);
 
 // Zapisz bufor surowych ramek bezposrednio do otwartego pliku (pendrive).
-// Uzycie: Diagnostics::dumpToFile(crashFile) w WiFiLogger::dumpCrashLog().
+// Uzycie: Diagnostics::dumpToFile(crashFile) w Logger::dumpCrashLog().
 void dumpToFile(fs::File& f);
 
 // Migawka w RAM (czarna skrzynka zamrozona w chwili zdarzenia bez blokowania I/O)

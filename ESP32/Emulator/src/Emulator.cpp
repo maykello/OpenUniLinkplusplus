@@ -50,15 +50,7 @@ static void powerOff()
     if (Serial.hasCrashSnapshot()) Serial.dumpCrashLog();
     audioSaveIndexIfPending();
     Serial.flush();
-#if ENABLE_WIFI
-    if (WiFiLogger.hasClient()) {
-        delay(1000);   // pakiety TCP musza fizycznie wyjsc w eter
-    } else {
-        delay(100);
-    }
-#else
     delay(100);
-#endif
     if (UnilinkBus::busOnRaw()) {   // radio wrocilo w miedzyczasie
         busOffSinceMs = 0;
         return;
@@ -162,6 +154,5 @@ void loop()
     CdChanger::servicePersist(flashOk);
     UnilinkProtocol::servicePersist(flashOk);
 
-    WiFiLogger.loop();
     delay(2);
 }
