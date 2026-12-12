@@ -267,7 +267,7 @@ void serviceCdText(unsigned long now)
     if (!s_shown.valid || s_shown.status != 0x00 || s_shown.seconds == 0xFF) return;
     if (s_shown.disc != disc || s_shown.track != track) return;
 
-    // 3-etapowa sekwencja OEM ze sniffu 144705.txt:
+    // 3-etapowa sekwencja CD-TEXT dla CDX-M670:
     //   1) Po dostarczeniu C0 z flaga 0x8: wyslij D2+DA i przelacz flage na 0xB (stan 1).
     //   2) Gdy kolejka D2+DA zejdzie, screenChanged() wysle C0 z flaga 0xB.
     //      Po dostarczeniu C0 z flaga 0xB: wyslij D2+DA+D7 i przelacz flage na 0xA (stan 2).

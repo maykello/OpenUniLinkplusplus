@@ -37,7 +37,6 @@ static inline void enterState(MechState s) {
 // --- FLAGA AKTUALIZACJI WYSWIETLACZA ---
 static bool needDisplayUpdate = false;
 
-// --- TRYBY ODTWARZANIA (Repeat / Shuffle / Intro) — Wymaganie 8 ---
 static PlayModes playModesState = { RepeatMode::Off, false, false };
 
 // --- PRZEWIJANIE — CIAGLE SKANOWANIE CUE/REVIEW (FF/REW) ---
@@ -286,7 +285,6 @@ void serviceAutoAdvance() {
     uint8_t maxTr = audioGetTrackCount(currentDisk);
     if (maxTr == 0) maxTr = MAX_TRACK_PER_DISC;
 
-    // --- ZASADA REPEAT (Wymaganie 8.5) ---
     uint8_t prevDisk  = currentDisk;
     uint8_t prevTrack = currentTrack;
 

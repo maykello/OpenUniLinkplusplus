@@ -4,24 +4,10 @@
 #include <Arduino.h>
 
 // =============================================================================
-// UnilinkProtocol — zmieniarka CD na magistrali Sony Unilink (zachowanie OE)
+// UnilinkProtocol — sesja zmieniarki CD na magistrali Sony UniLink (CDX-M670)
 // =============================================================================
-// Dziala we wlasnym zadaniu FreeRTOS (rdzen 1, wysoki priorytet), niezaleznie od
-// petli glownej, audio i USB. Odtwarza zachowanie prawdziwej zmieniarki Sony
-// zarejestrowane na CDX-M670 (sniffy w "Python logger/unilink_log_zmieniarka_*"):
-//
-//  * discovery: CDX-M670 najpierw odpytuje swoje wewnetrzne urzadzenia przy
-//    BUS_ON=0, a zewnetrzne dopiero po BUS_ON=1 — przy BUS_ON=0 milczymy,
-//  * ANYONE? (18 10 01 02) -> 10 30 8C ..., appoint 3X 10 02 YY -> 10 3X 8C ...,
-//  * nieprzydzielona zmieniarka odpowiada na 18 10 01 11 ramka 10 18 04 00 —
-//    radio robi wtedy reset magistrali i ja dopisuje (tak dolacza zmieniarka,
-//    ktora wystartowala po discovery radia),
-//  * adres trzymamy do resetu magistrali (18 10 01 00); krotkie zaniki BUS_ON
-//    NIE kasuja sesji — radio po nich dalej pinguje znany adres,
-//  * w trakcie odtwarzania co sekunde: Slave Break -> 18 10 01 15 -> 82 <maska>
-//    -> grant 3X 10 01 13 -> ramka czasu 70 3X 90 ...,
-//  * kazda kolejna ramka bloku (status C0, nazwy D2/DA/D7, ID plyty) dostaje
-//    wlasny Break, jak w oryginale (~20-80 ms na ramke).
+// Działa w dedykowanym zadaniu FreeRTOS (Core 1, priorytet 20), niezależnie od
+// pętli głównej, audio i USB.
 // =============================================================================
 
 namespace UnilinkProtocol {

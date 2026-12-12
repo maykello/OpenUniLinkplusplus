@@ -1,10 +1,5 @@
 #include "TxQueue.h"
 
-// =============================================================================
-// TxQueue — implementacja (czysta logika, bez Arduino.h / ISR / sterty).
-// Patrz TxQueue.h po opis semantyki priorytetow i polityki porzucania.
-// =============================================================================
-
 namespace Tx {
 
 TxQueue::TxQueue()
@@ -70,14 +65,12 @@ int TxQueue::findDropCandidateIndex() const {
 }
 
 bool TxQueue::enqueue(const TxItem& item) {
-    // Znormalizuj kopie wejscia (przytnij len do rozmiaru bufora).
     TxItem norm = item;
     if (norm.len > TX_ITEM_MAX_BYTES) {
         norm.len = TX_ITEM_MAX_BYTES;
     }
 
     if (count_ < TX_QUEUE_CAPACITY) {
-        // Jest miejsce — znajdz wolny slot.
         for (size_t i = 0; i < TX_QUEUE_CAPACITY; ++i) {
             if (!slots_[i].used) {
                 slots_[i].item = norm;
@@ -87,28 +80,21 @@ bool TxQueue::enqueue(const TxItem& item) {
                 return true;
             }
         }
-        // Nie powinno sie zdarzyc (count_ < capacity implikuje wolny slot).
         return false;
     }
 
-    // Kolejka pelna — wyznacz najmniej wazna ramke (najnizszy priorytet,
-    // przy remisie najstarsza) jako kandydata do porzucenia.
     int drop = findDropCandidateIndex();
     if (drop < 0) {
-        return false;  // teoretycznie nieosiagalne (pelna => sa elementy)
+        return false;
     }
 
-    // Jezeli nowa ramka jest SCISLE mniej wazna niz najmniej wazna w kolejce,
-    // to ona sama jest najnizszym priorytetem -> porzucamy nowa, nic nie zmieniamy.
     if (norm.priority > slots_[drop].item.priority) {
         return false;
     }
 
-    // W przeciwnym razie porzuc najstarsza ramke o najnizszym priorytecie i
-    // wstaw nowa w jej miejsce (przy rownym priorytecie nowa jest "swiezsza").
     slots_[drop].item = norm;
     slots_[drop].seq  = nextSeq_++;
-    slots_[drop].used = true;   // pozostaje uzyty; count_ bez zmian
+    slots_[drop].used = true;
     return true;
 }
 
@@ -128,7 +114,7 @@ bool TxQueue::enqueue(uint8_t priority, const uint8_t* bytes, uint8_t len) {
 bool TxQueue::dequeue(TxItem& out) {
     int idx = findHighestPriorityIndex();
     if (idx < 0) {
-        return false;  // pusto
+        return false;
     }
     out = slots_[idx].item;
     slots_[idx].used = false;

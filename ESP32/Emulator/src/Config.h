@@ -4,14 +4,10 @@
 #include <Arduino.h>
 
 // =============================================================================
-// Config.h — konfiguracja emulatora zmieniarki Sony Unilink
+// Config.h — konfiguracja emulatora zmieniarki Sony Unilink (CDX-M670)
 // =============================================================================
-// Wartosci czasowe magistrali pochodza z pomiarow prawdziwej zmieniarki na
-// CDX-M670 ("Python logger/unilink_log_zmieniarka_CDX-M670_*"):
-//   * bit ~125 us, bajty bez przerw (~1 ms na bajt),
-//   * ~5 ms ciszy zegara miedzy ramkami, po kazdej ramce slot odpowiedzi,
-//   * ramka czasu 0x90 co ~1.0 s w trakcie odtwarzania,
-//   * Break -> 18 10 01 15 po ~11-14 ms.
+// Timing magistrali: bit ~125 us (~1 ms/bajt), ~5 ms przerwy miedzy ramkami,
+// po kazdej ramce slot odpowiedzi, ramka czasu 0x90 co ~1.0 s, Break -> 01 15 ~12 ms.
 // =============================================================================
 
 // --- PINY ---

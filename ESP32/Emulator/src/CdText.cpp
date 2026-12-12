@@ -1,16 +1,9 @@
 #include "CdText.h"
 
-// =============================================================================
-// CdText — implementacja czystej logiki podzialu nazw na pola CD-TEXT.
-// Brak zaleznosci od Arduino.h: tylko proste operacje na bajtach. Wlasna
-// implementacja dlugosci napisu, by nie wymagac nawet <string.h>.
-// =============================================================================
-
 namespace CdText {
 
 namespace {
 
-// Dlugosc napisu zakonczonego NUL-em (NULL -> 0).
 size_t cstrLen(const char* s) {
     if (s == nullptr) {
         return 0;
@@ -22,19 +15,14 @@ size_t cstrLen(const char* s) {
     return n;
 }
 
-// Czy bajt nalezy do drukowalnego ASCII (0x20..0x7E)?
 inline bool isPrintableAscii(unsigned char c) {
     return c >= 0x20 && c <= 0x7E;
 }
 
-// Wspolna budowa pola o stalej szerokosci `width` i offsecie field*width.
-// Wypisuje do outChars[width]: znaki nazwy (spoza ASCII -> spacja), reszta
-// bufora dopelniona spacja. Zwraca liczbe rzeczywistych znakow nazwy (0..width).
 int buildFieldWidth(const char* name, int field, int width, uint8_t* outChars) {
     if (outChars == nullptr || width <= 0) {
         return 0;
     }
-    // Domyslnie wypelnij pole spacja (gwarancja 0x20..0x7E na kazdej pozycji).
     for (int i = 0; i < width; ++i) {
         outChars[i] = 0x20;
     }
@@ -44,16 +32,16 @@ int buildFieldWidth(const char* name, int field, int width, uint8_t* outChars) {
     const size_t len = cstrLen(name);
     const size_t offset = static_cast<size_t>(field) * static_cast<size_t>(width);
     if (offset >= len) {
-        return 0;  // tekst sie wyczerpal — pole puste (same spacje)
+        return 0;
     }
     int count = 0;
     for (int i = 0; i < width; ++i) {
         const size_t idx = offset + static_cast<size_t>(i);
         if (idx >= len) {
-            break;  // koniec napisu — nie wypelniamy dalej znakami nazwy
+            break;
         }
         unsigned char c = static_cast<unsigned char>(name[idx]);
-        outChars[i] = isPrintableAscii(c) ? c : 0x20;  // Property 10
+        outChars[i] = isPrintableAscii(c) ? c : 0x20;
         ++count;
     }
     return count;

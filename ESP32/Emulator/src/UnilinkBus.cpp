@@ -21,7 +21,7 @@ namespace {
 constexpr uint32_t DATA_MASK   = 1UL << PIN_DATA;
 constexpr uint32_t CLOCK_MASK  = 1UL << PIN_CLOCK;
 constexpr uint32_t BUS_ON_MASK = 1UL << PIN_BUS_ON;
-constexpr uint32_t RING_SIZE   = 32;   // potega dwojki
+constexpr uint32_t RING_SIZE   = 32;
 constexpr uint32_t RING_MASK   = RING_SIZE - 1;
 
 // Wszystko, czego dotyka przerwanie, lezy w DRAM (zmienne statyczne). Przerwanie
@@ -44,8 +44,8 @@ uint8_t s_rxExpected = 0;
 bool    s_rxSkip     = false;   // ignoruj bity do najblizszej przerwy miedzy ramkami
 
 Frame             s_ring[RING_SIZE];
-volatile uint32_t s_ringHead = 0;   // pisze przerwanie
-volatile uint32_t s_ringTail = 0;   // pisze zadanie
+volatile uint32_t s_ringHead = 0;
+volatile uint32_t s_ringTail = 0;
 
 // --- nadawanie ---
 enum class TxKind : uint8_t { Other, Claim, Grant };
