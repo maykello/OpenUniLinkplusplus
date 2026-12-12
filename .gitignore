@@ -1,3 +1,7 @@
 # Temporary scratch files and scripts
 scratch/
 
+# KiCad local history / backups
+.history/
+
+
