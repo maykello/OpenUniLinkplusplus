@@ -107,6 +107,9 @@ constexpr unsigned UNILINK_TASK_PRIORITY = 20;
 constexpr uint32_t UNILINK_TASK_STACK    = 8192;
 
 // --- ZMIENIARKA ---
+// Liczba emulowanych zmieniarek CD (2 = CD2 i CD3 na CDX-M670, razem 28 plyt:
+// foldery ZM1CD01..ZM1CD14 oraz ZM2CD01..ZM2CD14).
+constexpr uint8_t NUM_CHANGERS       = 2;
 constexpr uint8_t MAX_TRACK_PER_DISC = 99;
 constexpr uint8_t MAX_DISC           = 14;
 constexpr const char* INDEX_FILE_PATH = "/unilink_index.dat";
@@ -143,6 +146,11 @@ constexpr int           CRASHLOG_MAX_FILES             = 10;
 constexpr const char* PREFS_NAMESPACE = "unilink";
 
 constexpr bool DEBUG_VERBOSE = false;
+
+// Tymczasowy, latwo usuwalny logger testowy dla pierwszej wersji 2 zmieniarek.
+// Zapisuje pelny przebieg magistrali z kazdego uruchomienia na pendrive USB
+// (/MultiLogs/boot_NNNNN.txt). Po testach ustaw 0 i usun MultiTestLogger.{h,cpp}.
+#define ENABLE_MULTI_TEST_LOGGER 1
 
 #include "Logger.h"
 #define Serial Logger

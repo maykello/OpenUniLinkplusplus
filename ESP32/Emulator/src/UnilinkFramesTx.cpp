@@ -19,19 +19,20 @@ uint8_t decodeFpad(uint8_t v)
 }
 
 // 0xC0 — pelny status, 1:1 ze sniffu CDX-M670:
-//   70 31 C0 00 61 00 00 00 00 30 F1 F0 00 88 FA 00   (gra, TR1 0:00, CD8)
-//   77 31 C0 20 88 00 00 00 00 30 F2 FF FF 88 30 00   (zmiana utworu, czas nieznany)
-//   77 31 C0 40 A8 00 00 00 00 00 F1 F0 00 81 1A 00   (zmiana plyty)
-void buildStatusC0(uint8_t* f)
+//   70 3X C0 00 P1 00 00 00 00 30 F1 F0 00 88 P2 00   (gra, TR1 0:00, CD8)
+//   77 3X C0 20 P1 00 00 00 00 30 F2 FF FF 88 P2 00   (zmiana utworu, czas nieznany)
+//   77 3X C0 40 P1 00 00 00 00 00 F1 F0 00 81 P2 00   (zmiana plyty)
+void buildStatusC0(uint8_t unit, uint8_t* f)
 {
-    const MechState ms   = CdChanger::mechState();
-    const uint8_t   disc = CdChanger::disk();
+    const VirtualUnit& u = s_units[unit];
+    const MechState ms   = CdChanger::mechState(unit);
+    const uint8_t   disc = CdChanger::disk(unit);
     const bool timeKnown    = (ms == MechState::Playing || ms == MechState::Seeking);
-    const bool discPresent  = (audioGetTrackCount(disc) > 0) || Diagnostics::hasError();
+    const bool discPresent  = (audioGetTrackCount(unit, disc) > 0) || Diagnostics::hasError();
     const bool changingDisc = (ms == MechState::LoadingTrack);
 
     f[0]  = (ms == MechState::ChangedCd || ms == MechState::LoadingTrack) ? 0x77 : 0x70;
-    f[1]  = s_myAddr;
+    f[1]  = u.myAddr;
     f[2]  = 0xC0;
     f[3]  = UnilinkFrame::statusByte(ms);
     f[4]  = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
@@ -40,44 +41,46 @@ void buildStatusC0(uint8_t* f)
     f[7]  = 0x00;
     f[8]  = 0x00;
     f[9]  = (!changingDisc && discPresent) ? 0x30 : 0x00;
-    f[10] = UnilinkFrame::encodeBcdFpad(CdChanger::track());
-    f[11] = timeKnown ? UnilinkFrame::encodeBcdFpad(CdChanger::minutes())
+    f[10] = UnilinkFrame::encodeBcdFpad(CdChanger::track(unit));
+    f[11] = timeKnown ? UnilinkFrame::encodeBcdFpad(CdChanger::minutes(unit))
                       : (changingDisc ? 0xF0 : 0xFF);
-    f[12] = timeKnown ? UnilinkFrame::encodeBcd(CdChanger::seconds())
+    f[12] = timeKnown ? UnilinkFrame::encodeBcd(CdChanger::seconds(unit))
                       : (changingDisc ? 0x00 : 0xFF);
-    f[13] = UnilinkFrame::discHighNibble(disc, changingDisc ? (discPresent ? 0x01 : 0x00) : discFlagsNibble());
+    f[13] = UnilinkFrame::discHighNibble(disc, changingDisc ? (discPresent ? 0x01 : 0x00) : discFlagsNibble(unit));
     f[14] = UnilinkFrame::parity2(f[4], &f[5], 9);
     f[15] = 0x00;
 }
 
-// 0x90 — czas odtwarzania wysylany co sekunde: 70 31 90 30 61 F1 F0 05 8A D1 00
-void buildTimeTick90(uint8_t* f)
+// 0x90 — czas odtwarzania wysylany co sekunde: 70 3X 90 30 P1 F1 F0 05 8A P2 00
+void buildTimeTick90(uint8_t unit, uint8_t* f)
 {
+    const VirtualUnit& u = s_units[unit];
     f[0]  = 0x70;
-    f[1]  = s_myAddr;
+    f[1]  = u.myAddr;
     f[2]  = 0x90;
     f[3]  = 0x30;
     f[4]  = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
-    f[5]  = UnilinkFrame::encodeBcdFpad(CdChanger::track());
-    f[6]  = UnilinkFrame::encodeBcdFpad(CdChanger::minutes());
-    f[7]  = UnilinkFrame::encodeBcd(CdChanger::seconds());
-    f[8]  = UnilinkFrame::discHighNibble(CdChanger::disk(), discFlagsNibble());
+    f[5]  = UnilinkFrame::encodeBcdFpad(CdChanger::track(unit));
+    f[6]  = UnilinkFrame::encodeBcdFpad(CdChanger::minutes(unit));
+    f[7]  = UnilinkFrame::encodeBcd(CdChanger::seconds(unit));
+    f[8]  = UnilinkFrame::discHighNibble(CdChanger::disk(unit), discFlagsNibble(unit));
     f[9]  = UnilinkFrame::parity2(f[4], &f[5], 4);
     f[10] = 0x00;
 }
 
-// 0x8E — ekran zmieniarki w spoczynku: 70 31 8E 80 AF 90 00 00 A0 DF 00
-void buildIdle8E(uint8_t* f)
+// 0x8E — ekran zmieniarki w spoczynku: 70 3X 8E 80 P1 90 00 00 A0 P2 00
+void buildIdle8E(uint8_t unit, uint8_t* f)
 {
+    const VirtualUnit& u = s_units[unit];
     f[0]  = 0x70;
-    f[1]  = s_myAddr;
+    f[1]  = u.myAddr;
     f[2]  = 0x8E;
     f[3]  = 0x80;
     f[4]  = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
     f[5]  = 0x90;
     f[6]  = 0x00;
     f[7]  = 0x00;
-    f[8]  = UnilinkFrame::discHighNibble(CdChanger::disk(), 0x00);
+    f[8]  = UnilinkFrame::discHighNibble(CdChanger::disk(unit), 0x00);
     f[9]  = UnilinkFrame::parity2(f[4], &f[5], 4);
     f[10] = 0x00;
 }
@@ -87,7 +90,8 @@ void buildIdle8E(uint8_t* f)
 // Odpowiedz na ANYONE? zanim radio przydzieli adres (sniff OE):
 //   10 30 8C D0 9C 05 A8 1F A3 0B 00
 // Na appoint ta sama ramka z przydzielonym adresem; D1 dobrane tak, by Parity2
-// zawsze wynosilo 0x0B (10 31 8C D0 9D 04 A8 1F A3 0B 00).
+// zawsze wynosilo 0x0B (np. 10 31 8C D0 9D 04 A8 1F A3 0B 00,
+//                       10 32 8C D0 9E 03 A8 1F A3 0B 00).
 void buildDeviceInfo(uint8_t addr, uint8_t* f)
 {
     f[0] = ADDR_MASTER;
@@ -103,26 +107,27 @@ void buildDeviceInfo(uint8_t addr, uint8_t* f)
     f[10] = 0x00;
 }
 
-uint8_t discFlagsNibble()
+uint8_t discFlagsNibble(uint8_t unit)
 {
-    if (audioGetTrackCount(CdChanger::disk()) == 0 && !Diagnostics::hasError()) return 0x00;
+    const VirtualUnit& u = s_units[unit];
+    if (audioGetTrackCount(unit, CdChanger::disk(unit)) == 0 && !Diagnostics::hasError()) return 0x00;
     uint8_t flags = 0x08;
-    if (s_textFlagState >= 1) flags |= 0x02;
-    if (s_textFlagState == 1) flags |= 0x01;
+    if (u.textFlagState >= 1) flags |= 0x02;
+    if (u.textFlagState == 1) flags |= 0x01;
     return flags;
 }
 
-DisplayKey keyNow()
+DisplayKey keyNow(uint8_t unit)
 {
     DisplayKey k;
-    const MechState ms   = CdChanger::mechState();
+    const MechState ms   = CdChanger::mechState(unit);
     const bool timeKnown = (ms == MechState::Playing || ms == MechState::Seeking);
-    k.disc    = CdChanger::disk();
-    k.track   = CdChanger::track();
+    k.disc    = CdChanger::disk(unit);
+    k.track   = CdChanger::track(unit);
     k.status  = UnilinkFrame::statusByte(ms);
-    k.minutes = timeKnown ? CdChanger::minutes() : 0xFF;
-    k.seconds = timeKnown ? CdChanger::seconds() : 0xFF;
-    k.flags   = discFlagsNibble();
+    k.minutes = timeKnown ? CdChanger::minutes(unit) : 0xFF;
+    k.seconds = timeKnown ? CdChanger::seconds(unit) : 0xFF;
+    k.flags   = discFlagsNibble(unit);
     k.valid   = true;
     return k;
 }
@@ -140,84 +145,83 @@ DisplayKey keyFromC0(const uint8_t* b)
     return k;
 }
 
-bool screenChanged(const DisplayKey& k)
+bool screenChanged(uint8_t unit, const DisplayKey& k)
 {
-    if (!s_shown.valid) return true;
-    if (k.disc != s_shown.disc || k.track != s_shown.track || k.status != s_shown.status) return true;
-    if (k.status == 0x00 && s_shown.seconds == 0xFF && k.seconds != 0xFF) return true;
-    // Przejscie flag CD-TEXT (0x8 -> 0xB -> 0xA) w stanie Playing wymaga wyslania
-    // pelnej ramki 0xC0, gdy poprzedni blok ramek tekstowych zszedl juz z kolejki.
-    if (k.status == 0x00 && !CdChanger::isSeeking() && !textQueued() && k.flags != s_shown.flags) return true;
+    const VirtualUnit& u = s_units[unit];
+    if (!u.shown.valid) return true;
+    if (k.disc != u.shown.disc || k.track != u.shown.track || k.status != u.shown.status) return true;
+    if (k.status == 0x00 && u.shown.seconds == 0xFF && k.seconds != 0xFF) return true;
+    if (k.status == 0x00 && !CdChanger::isSeeking(unit) && !textQueued(unit) && k.flags != u.shown.flags) return true;
     return false;
 }
 
-int buildDisplayFrame(uint8_t* f, DisplayKey& key)
+int buildDisplayFrame(uint8_t unit, uint8_t* f, DisplayKey& key)
 {
-    key = keyNow();
-    const MechState ms = CdChanger::mechState();
+    key = keyNow(unit);
+    const MechState ms = CdChanger::mechState(unit);
     if (ms == MechState::Idle || ms == MechState::Init) {
-        buildIdle8E(f);
+        buildIdle8E(unit, f);
         key.minutes = 0xFF;
         key.seconds = 0xFF;
         return 11;
     }
-    // Pelny 0xC0 przy zmianie plyty/utworu/stanu/flag CD-TEXT i w stanach przejsciowych.
-    // FF/REW: tylko 0x90 (czas plynie, ekran sie nie przeladowuje).
-    if (!CdChanger::isSeeking() &&
-        (screenChanged(key) || ms == MechState::LoadingTrack || ms == MechState::ChangedCd)) {
-        buildStatusC0(f);
+    if (!CdChanger::isSeeking(unit) &&
+        (screenChanged(unit, key) || ms == MechState::LoadingTrack || ms == MechState::ChangedCd)) {
+        buildStatusC0(unit, f);
         key = keyFromC0(f);
         return 16;
     }
-    buildTimeTick90(f);
+    buildTimeTick90(unit, f);
     return 11;
 }
 
-bool needDisplayFrame(unsigned long now)
+bool needDisplayFrame(uint8_t unit, unsigned long now)
 {
-    if (!s_selected || s_displayYielded) return false;
-    const MechState ms = CdChanger::mechState();
+    const VirtualUnit& u = s_units[unit];
+    if (!u.selected || u.displayYielded) return false;
+    const MechState ms = CdChanger::mechState(unit);
     if (ms == MechState::Init) return false;
     if (ms == MechState::Idle) {
-        // Jednorazowa ramka 0x8E przy wejsciu w Idle (lub na starcie, aby ekran nie byl pusty)
-        return !s_shown.valid || s_shown.status != 0x80;
+        return !u.shown.valid || u.shown.status != 0x80;
     }
-    const DisplayKey k = keyNow();
-    if (!CdChanger::isSeeking() && screenChanged(k)) return true;
+    const DisplayKey k = keyNow(unit);
+    if (!CdChanger::isSeeking(unit) && screenChanged(unit, k)) return true;
     if (ms == MechState::Playing || ms == MechState::Seeking) {
-        if (s_justEndedSeek) return true;
-        if (k.minutes != s_shown.minutes || k.seconds != s_shown.seconds) {
+        if (u.justEndedSeek) return true;
+        if (k.minutes != u.shown.minutes || k.seconds != u.shown.seconds) {
             const unsigned long minGap = (ms == MechState::Seeking) ? SEEK_TICK_MIN_MS : TIME_TICK_MIN_MS;
-            return (now - s_lastTimeFrameMs) >= minGap;
+            return (now - u.lastTimeFrameMs) >= minGap;
         }
     }
     return false;
 }
 
-void enqueueFrame(uint8_t priority, const uint8_t* bytes, int len)
+void enqueueFrame(uint8_t unit, uint8_t priority, const uint8_t* bytes, int len)
 {
-    if (bytes == nullptr || len <= 0) return;
+    if (unit >= NUM_CHANGERS || bytes == nullptr || len <= 0) return;
     if (len > Tx::TX_ITEM_MAX_BYTES) len = Tx::TX_ITEM_MAX_BYTES;
-    s_txQueue.enqueue(priority, bytes, (uint8_t)len);
+    s_units[unit].txQueue.enqueue(priority, bytes, (uint8_t)len);
 }
 
-void enqueueShort(uint8_t rad, uint8_t cmd1, uint8_t cmd2, uint8_t prio)
+void enqueueShort(uint8_t unit, uint8_t rad, uint8_t cmd1, uint8_t cmd2, uint8_t prio)
 {
+    if (unit >= NUM_CHANGERS) return;
     uint8_t f[6];
     f[0] = rad;
-    f[1] = s_myAddr;
+    f[1] = s_units[unit].myAddr;
     f[2] = cmd1;
     f[3] = cmd2;
     f[4] = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
     f[5] = 0x00;
-    enqueueFrame(prio, f, sizeof(f));
+    enqueueFrame(unit, prio, f, sizeof(f));
 }
 
-void enqueueMiddle(uint8_t rad, uint8_t cmd1, uint8_t cmd2, const uint8_t* d, uint8_t prio)
+void enqueueMiddle(uint8_t unit, uint8_t rad, uint8_t cmd1, uint8_t cmd2, const uint8_t* d, uint8_t prio)
 {
+    if (unit >= NUM_CHANGERS) return;
     uint8_t f[11];
     f[0]  = rad;
-    f[1]  = s_myAddr;
+    f[1]  = s_units[unit].myAddr;
     f[2]  = cmd1;
     f[3]  = cmd2;
     f[4]  = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
@@ -227,60 +231,63 @@ void enqueueMiddle(uint8_t rad, uint8_t cmd1, uint8_t cmd2, const uint8_t* d, ui
     f[8]  = d[3];
     f[9]  = UnilinkFrame::parity2(f[4], &f[5], 4);
     f[10] = 0x00;
-    enqueueFrame(prio, f, sizeof(f));
+    enqueueFrame(unit, prio, f, sizeof(f));
 }
 
-void enqueueChangerRegistration()
+void enqueueChangerRegistration(uint8_t unit)
 {
-    // Rejestracja w zarządcy grupy zmieniarek (ADDR_GROUP_CD = 0x30)
-    // 1:1 ze sniffu CDX-M670:
-    //   30 31 70 A0 71 00 (możliwości: CD changer, CD-TEXT)
-    //   30 31 70 10 E1 00 (gotowość: napęd 1 online)
-    enqueueShort(ADDR_GROUP_CD, 0x70, 0xA0, Tx::PRIO_STATUS);
-    enqueueShort(ADDR_GROUP_CD, 0x70, 0x10, Tx::PRIO_STATUS);
+    // Rejestracja w zarządcy grupy zmieniarek (ADDR_GROUP_CD = 0x30):
+    //   30 3X 70 A0 P1 00 (możliwości: CD changer, CD-TEXT)
+    //   30 3X 70 10 P1 00 (gotowość: napęd online)
+    enqueueShort(unit, ADDR_GROUP_CD, 0x70, 0xA0, Tx::PRIO_STATUS);
+    enqueueShort(unit, ADDR_GROUP_CD, 0x70, 0x10, Tx::PRIO_STATUS);
 }
 
-void enqueueDiscId(uint8_t disc, bool discChangeVariant)
+void enqueueDiscId(uint8_t unit, uint8_t disc, bool discChangeVariant)
 {
+    if (unit >= NUM_CHANGERS) return;
     uint8_t d[Magazine::DISC_ID_DATA_LEN];
     uint8_t cmd2 = 0x00;
-    Magazine::buildDiscId(disc, discChangeVariant, cmd2, d);
+    Magazine::buildDiscId(unit, disc, discChangeVariant, cmd2, d);
     uint8_t f[16];
     f[0] = ADDR_MASTER;
-    f[1] = s_myAddr;
+    f[1] = s_units[unit].myAddr;
     f[2] = discChangeVariant ? 0xD5 : 0xC5;
     f[3] = cmd2;
     f[4] = UnilinkFrame::parity1(f[0], f[1], f[2], f[3]);
     for (int i = 0; i < Magazine::DISC_ID_DATA_LEN; ++i) f[5 + i] = d[i];
     f[14] = UnilinkFrame::parity2(f[4], &f[5], Magazine::DISC_ID_DATA_LEN);
     f[15] = 0x00;
-    enqueueFrame(Tx::PRIO_DISC_ID, f, sizeof(f));
+    enqueueFrame(unit, Tx::PRIO_DISC_ID, f, sizeof(f));
 }
 
-void onDiscChanged(uint8_t disc)
+void onDiscChanged(uint8_t unit, uint8_t disc)
 {
-    const bool present = audioGetTrackCount(disc) > 0 || Diagnostics::hasError();
+    if (unit >= NUM_CHANGERS) return;
+    const bool present = audioGetTrackCount(unit, disc) > 0 || Diagnostics::hasError();
     const uint8_t d[4] = { 0x00, 0x00, 0x00,
                            UnilinkFrame::discHighNibble(disc, present ? 0x08 : 0x00) };
-    enqueueMiddle(0x90, 0x9C, 0x00, d, Tx::PRIO_STATUS);
-    enqueueDiscId(disc, true);
+    enqueueMiddle(unit, 0x90, 0x9C, 0x00, d, Tx::PRIO_STATUS);
+    enqueueDiscId(unit, disc, true);
 }
 
-void enqueueMagazineMap()
+void enqueueMagazineMap(uint8_t unit)
 {
-    const uint16_t pm = Magazine::presenceMap();
+    if (unit >= NUM_CHANGERS) return;
+    const uint16_t pm = Magazine::presenceMap(unit);
     const uint8_t d[4] = {
         Magazine::magazineD1FromMap(pm), 0x00, 0x00,
-        UnilinkFrame::discHighNibble(CdChanger::disk(), MAX_DISC),
+        UnilinkFrame::discHighNibble(CdChanger::disk(unit), MAX_DISC),
     };
-    enqueueMiddle(0x70, 0x95, Magazine::magazineCmd2FromMap(pm), d, Tx::PRIO_MAGAZINE);
+    enqueueMiddle(unit, 0x70, 0x95, Magazine::magazineCmd2FromMap(pm), d, Tx::PRIO_MAGAZINE);
 }
 
-void enqueueDiscInfo(uint8_t disc)
+void enqueueDiscInfo(uint8_t unit, uint8_t disc)
 {
+    if (unit >= NUM_CHANGERS) return;
     uint8_t d[Magazine::DISC_INFO_DATA_LEN];
-    Magazine::buildDiscInfo(disc, d);
-    enqueueMiddle(0x70, 0x97, 0x01, d, Tx::PRIO_MAGAZINE);
+    Magazine::buildDiscInfo(unit, disc, d);
+    enqueueMiddle(unit, 0x70, 0x97, 0x01, d, Tx::PRIO_MAGAZINE);
 }
 
 } // namespace detail

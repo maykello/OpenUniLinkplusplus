@@ -19,6 +19,7 @@ Audio audio;
 static volatile bool scanRequestPending = false;
 static volatile bool songFinishedFlag   = false;
 static volatile bool isPlaying          = false;
+static volatile int8_t activeAudioUnit  = -1;      // 0..NUM_CHANGERS-1, -1 = zadna
 static bool          wasUsbMounted      = false;   // do wykrywania hot-plug/unplug
 
 // Flaga "trwa zmiana utworu" — chroni przed FALSZYWYM wykryciem konca utworu.
@@ -333,7 +334,7 @@ bool audioInit() {
     return true;
 }
 
-bool audioPlayTrack(uint8_t disc, uint8_t track, uint32_t startSec) {
+bool audioPlayTrack(uint8_t unit, uint8_t disc, uint8_t track, uint32_t startSec) {
     if (!usbDriveIsMounted()) {
         Serial.println("[Audio] Pendrive nie zamontowany — nie mogę odtwarzać.");
         if (!usbDriveIsConnected()) {
@@ -344,26 +345,27 @@ bool audioPlayTrack(uint8_t disc, uint8_t track, uint32_t startSec) {
         return false;
     }
 
-    if (disc < 1 || disc > MAX_DISCS || track < 1 || track > MAX_TRACKS) {
-        Serial.printf("[Audio] Nieprawidłowy disc=%d track=%d\n", disc, track);
+    if (unit >= NUM_CHANGERS || disc < 1 || disc > MAX_DISCS || track < 1 || track > MAX_TRACKS) {
+        Serial.printf("[Audio] Nieprawidłowy unit=%u disc=%u track=%u\n",
+                      (unsigned)unit, (unsigned)disc, (unsigned)track);
         return false;
     }
 
     if (!MediaIndex::isReady()) return false;
 
-    if (MediaIndex::trackCount(disc) == 0) {
-        Serial.printf("[Audio] Pusty dysk CD%02d\n", disc);
+    if (MediaIndex::trackCount(unit, disc) == 0) {
+        Serial.printf("[Audio] Pusty dysk ZM%uCD%02d\n", (unsigned)(unit + 1), disc);
         Diagnostics::setError(Diagnostics::SystemError::EmptyDisc);
-        isPlaying = false;
+        audioStop();
         return false;
     }
 
     char path[192];
-    if (!MediaIndex::findTrackPath(disc, track, path, sizeof(path))) {
-        Serial.printf("[Audio] Brak pliku: CD%02d track %d (maks=%d)\n",
-                      disc, track, MediaIndex::trackCount(disc));
+    if (!MediaIndex::findTrackPath(unit, disc, track, path, sizeof(path))) {
+        Serial.printf("[Audio] Brak pliku: ZM%uCD%02d track %d (maks=%d)\n",
+                      (unsigned)(unit + 1), disc, track, MediaIndex::trackCount(unit, disc));
         Diagnostics::setError(Diagnostics::SystemError::FileErr);
-        isPlaying = false;
+        audioStop();
         return false;
     }
 
@@ -373,7 +375,8 @@ bool audioPlayTrack(uint8_t disc, uint8_t track, uint32_t startSec) {
     }
 
     audioSetMute(true);
-    isPlaying = false;
+    isPlaying           = false;
+    activeAudioUnit     = (int8_t)unit;
     strlcpy(playRequestPath, path, sizeof(playRequestPath));
     playRequestStartSec = startSec;
     s_resumeTargetSec   = startSec;
@@ -392,18 +395,38 @@ bool audioPlayTrack(uint8_t disc, uint8_t track, uint32_t startSec) {
 void audioStop() {
     audioSetMute(true);
     isPlaying          = false;
+    activeAudioUnit    = -1;
     playRequestPending = false;
     trackChanging      = false;
+    songFinishedFlag   = false;
     stopRequestPending = true;
     Serial.println("[Audio] ⏹ Zatrzymano (zlecone).");
+}
+
+void audioStopUnit(uint8_t unit) {
+    if (activeAudioUnit == (int8_t)unit) {
+        audioStop();
+    }
 }
 
 bool audioIsPlaying() {
     return isPlaying && audio.isRunning();
 }
 
+bool audioIsPlayingUnit(uint8_t unit) {
+    return (activeAudioUnit == (int8_t)unit) && audioIsPlaying();
+}
+
 bool audioIsBusyChangingTrack() {
     return playRequestPending || trackChanging;
+}
+
+bool audioIsBusyChangingTrackUnit(uint8_t unit) {
+    return (activeAudioUnit == (int8_t)unit) && audioIsBusyChangingTrack();
+}
+
+int8_t audioActiveUnit() {
+    return activeAudioUnit;
 }
 
 uint32_t audioGetCurrentTimeSec() {
@@ -435,8 +458,8 @@ void audioSetInfoSquelch(bool squelch) {
     infoSquelch = squelch;
 }
 
-bool audioSongFinished() {
-    if (songFinishedFlag) {
+bool audioSongFinished(uint8_t unit) {
+    if (songFinishedFlag && activeAudioUnit == (int8_t)unit) {
         songFinishedFlag = false;
         return true;
     }
@@ -528,16 +551,17 @@ void audioSetVolume(uint8_t vol) {
     Serial.printf("[Audio] Głośność: %d/21 (zlecone)\n", vol);
 }
 
-// --- Cienkie przekierowania do MediaIndex (zachowanie dotychczasowego API) ---
-uint8_t  audioGetTrackCount(uint8_t disc)                                     { return MediaIndex::trackCount(disc); }
-uint16_t audioGetTotalTrackCount()                                            { return MediaIndex::totalTrackCount(); }
-bool     audioIndexReady()                                                    { return MediaIndex::isReady(); }
-size_t   audioGetTrackName(uint8_t disc, uint8_t track, char* out, size_t n)  { return MediaIndex::trackName(disc, track, out, n); }
-size_t   audioGetDiscName(uint8_t disc, char* out, size_t n)                  { return MediaIndex::discName(disc, out, n); }
-uint8_t  audioFindNextNonEmptyDisc(uint8_t disc)                              { return MediaIndex::findNextNonEmptyDisc(disc); }
-uint8_t  audioFindPrevNonEmptyDisc(uint8_t disc)                              { return MediaIndex::findPrevNonEmptyDisc(disc); }
-void     audioRefreshIndexFreeClusters()                                      { MediaIndex::markFreeClustersDirty(); }
-void     audioSaveIndexIfPending()                                            { MediaIndex::saveIfPending(); }
+// --- Cienkie przekierowania do MediaIndex ---
+uint8_t  audioGetTrackCount(uint8_t unit, uint8_t disc)                                     { return MediaIndex::trackCount(unit, disc); }
+uint16_t audioGetUnitTrackCount(uint8_t unit)                                               { return MediaIndex::unitTrackCount(unit); }
+uint16_t audioGetTotalTrackCount()                                                          { return MediaIndex::totalTrackCount(); }
+bool     audioIndexReady()                                                                  { return MediaIndex::isReady(); }
+size_t   audioGetTrackName(uint8_t unit, uint8_t disc, uint8_t track, char* out, size_t n)  { return MediaIndex::trackName(unit, disc, track, out, n); }
+size_t   audioGetDiscName(uint8_t unit, uint8_t disc, char* out, size_t n)                  { return MediaIndex::discName(unit, disc, out, n); }
+uint8_t  audioFindNextNonEmptyDisc(uint8_t unit, uint8_t disc)                              { return MediaIndex::findNextNonEmptyDisc(unit, disc); }
+uint8_t  audioFindPrevNonEmptyDisc(uint8_t unit, uint8_t disc)                              { return MediaIndex::findPrevNonEmptyDisc(unit, disc); }
+void     audioRefreshIndexFreeClusters()                                                    { MediaIndex::markFreeClustersDirty(); }
+void     audioSaveIndexIfPending()                                                          { MediaIndex::saveIfPending(); }
 
 // =============================================================================
 // Callbacki biblioteki ESP32-audioI2S

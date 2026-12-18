@@ -16,20 +16,21 @@ namespace UnilinkProtocol {
 // CdChanger::begin().
 void begin();
 
-// Czy radio przydzielilo nam adres?
+// Czy radio przydzielilo adres przynajmniej jednej zmieniarce (lub danej)?
 bool isAllocated();
+bool isAllocated(uint8_t unit);
 
-// Czy radio ma nas wybranych jako zrodlo (PLAY / 18 10 F0 <nasz adres>)?
-// Kasowane przez wybor innego zrodla (F0) i wylaczenie radia (87 bez bitow 0 i 1).
+// Czy radio ma nas wybranych jako zrodlo (PLAY / 18 10 F0 <adres>)?
 bool isSelected();
+bool isSelected(uint8_t unit);
 
 // Stan BUS_ON po filtracji (true = radio wlaczone).
 bool busActive();
 
-// Kolejkowanie ramek nadawanych na kolejne granty. Wolac tylko z zadania
-// magistrali (CdChanger dziala w jego kontekscie).
-void enqueue(uint8_t priority, const uint8_t* bytes, int len);
-void enqueueModeIconsHelper(uint8_t repeatMode, bool shuffle, bool intro);
+// Kolejkowanie ramek nadawanych na kolejne granty dla `unit`. Wolac tylko z
+// zadania magistrali (CdChanger dziala w jego kontekscie).
+void enqueue(uint8_t unit, uint8_t priority, const uint8_t* bytes, int len);
+void enqueueModeIconsHelper(uint8_t unit, uint8_t repeatMode, bool shuffle, bool intro);
 
 // Czy petla glowna moze teraz zapisac flash (NVS)? Zapis wstrzymuje zadanie
 // magistrali, wiec robimy go tuz po naszej odpowiedzi na ping (nastepny ping

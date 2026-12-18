@@ -60,19 +60,23 @@ uint32_t        s_txArmedUs = 0;
 volatile TxKind s_txKind    = TxKind::Other;
 volatile bool   s_breakHolding = false;
 
-// --- szybka sciezka ---
-volatile bool     s_fpEnabled   = false;
-volatile uint8_t  s_fpPingAddr  = 0;
-volatile uint8_t  s_fpStatus    = 0x80;
-volatile uint8_t  s_fpMyAddr    = 0;
-uint8_t           s_fpClaim[11];
-volatile uint8_t  s_fpClaimMask = 0;
-uint8_t           s_fpGrant[FRAME_MAX];
-volatile uint8_t  s_fpGrantLen  = 0;
-volatile uint8_t  s_fpGrantSavedLen = 0;
-volatile uint32_t s_grantsServed = 0;
-volatile uint32_t s_claimsSent   = 0;
-volatile uint32_t s_lastClaimUs  = 0;
+// --- szybka sciezka (tablica slotow dla NUM_CHANGERS jednostek) ---
+struct FastPathSlot {
+    volatile uint8_t  pingAddr;
+    volatile uint8_t  status;
+    volatile uint8_t  myAddr;
+    volatile uint8_t  claimMask;
+    uint8_t           grantBuf[FRAME_MAX];
+    volatile uint8_t  grantLen;
+    volatile uint8_t  grantSavedLen;
+    volatile uint32_t grantsServed;
+    volatile uint32_t claimsSent;
+    volatile uint32_t lastClaimUs;
+};
+
+volatile bool   s_fpEnabled   = false;
+FastPathSlot    s_fp[NUM_CHANGERS] = {};
+volatile int8_t s_txGrantUnit = -1;
 
 // --- licznik sprzetowy zboczy (PCNT) ---
 // Liczy zbocza zegara niezaleznie od CPU. "Paczka" = zbocza od przerwy miedzy
@@ -139,12 +143,16 @@ volatile uint32_t s_stRecovered = 0, s_stLostIsr = 0, s_stLostPin = 0, s_stShort
 #define UL_TX_RELEASE()                                                        \
     do {                                                                       \
         UL_OUTPUT_OFF(); UL_LATCH_RECESSIVE();                                 \
-        s_txActive = false; s_txKind = TxKind::Other;                          \
+        s_txActive = false; s_txKind = TxKind::Other; s_txGrantUnit = -1;      \
     } while (0)
 #define UL_TX_ABORT_RESTORE()                                                  \
     do {                                                                       \
-        if (s_txKind == TxKind::Grant && s_fpGrantLen == 0 && s_fpGrantSavedLen != 0) { \
-            s_fpGrantLen = s_fpGrantSavedLen;                                  \
+        if (s_txKind == TxKind::Grant && s_txGrantUnit >= 0 &&                 \
+            s_txGrantUnit < (int8_t)NUM_CHANGERS) {                            \
+            FastPathSlot& _sl = s_fp[s_txGrantUnit];                           \
+            if (_sl.grantLen == 0 && _sl.grantSavedLen != 0) {                 \
+                _sl.grantLen = _sl.grantSavedLen;                              \
+            }                                                                  \
         }                                                                      \
         UL_TX_RELEASE();                                                       \
     } while (0)
@@ -162,35 +170,67 @@ static inline uint8_t __attribute__((always_inline)) fastPathReply(uint32_t now)
     const uint8_t c2  = s_rxBuf[3];
 
     if (c2 == 0x12) {
-        const uint8_t pa = s_fpPingAddr;
-        if (pa == 0 || rad != pa || (tad != ADDR_MASTER && tad != ADDR_DISPLAY)) return 0;
-        s_txBuf[0] = tad;
-        s_txBuf[1] = rad;
-        s_txBuf[2] = 0x00;
-        s_txBuf[3] = s_fpStatus;
-        s_txBuf[4] = (uint8_t)(s_txBuf[0] + s_txBuf[1] + s_txBuf[2] + s_txBuf[3]);
-        s_txBuf[5] = 0x00;
-        UL_ARM_TX(6, now, TxKind::Other);
-        return 6;
+        if (tad != ADDR_MASTER && tad != ADDR_DISPLAY) return 0;
+        for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+            const uint8_t pa = s_fp[u].pingAddr;
+            if (pa != 0 && rad == pa) {
+                s_txBuf[0] = tad;
+                s_txBuf[1] = rad;
+                s_txBuf[2] = 0x00;
+                s_txBuf[3] = s_fp[u].status;
+                s_txBuf[4] = (uint8_t)(s_txBuf[0] + s_txBuf[1] + s_txBuf[2] + s_txBuf[3]);
+                s_txBuf[5] = 0x00;
+                UL_ARM_TX(6, now, TxKind::Other);
+                return 6;
+            }
+        }
+        return 0;
     }
     if (c2 == 0x15) {
         if (rad != ADDR_BROADCAST || tad != ADDR_MASTER) return 0;
-        if (s_fpClaimMask == 0 || s_fpGrantLen == 0) return 0;
-        UL_COPY(s_txBuf, s_fpClaim, 11);
+        uint8_t combinedMask = 0;
+        for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+            if (s_fp[u].grantLen != 0 && s_fp[u].claimMask != 0) {
+                combinedMask |= s_fp[u].claimMask;
+            }
+        }
+        if (combinedMask == 0) return 0;
+        const uint8_t p1 = (uint8_t)(0x10 + 0x18 + 0x82 + combinedMask);
+        s_txBuf[0]  = 0x10;
+        s_txBuf[1]  = 0x18;
+        s_txBuf[2]  = 0x82;
+        s_txBuf[3]  = combinedMask;
+        s_txBuf[4]  = p1;
+        s_txBuf[5]  = 0x00;
+        s_txBuf[6]  = 0x00;
+        s_txBuf[7]  = 0x00;
+        s_txBuf[8]  = 0x00;
+        s_txBuf[9]  = p1;
+        s_txBuf[10] = 0x00;
         UL_ARM_TX(11, now, TxKind::Claim);
-        s_claimsSent++;
-        s_lastClaimUs = now;
+        for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+            if (s_fp[u].grantLen != 0 && s_fp[u].claimMask != 0) {
+                s_fp[u].claimsSent++;
+                s_fp[u].lastClaimUs = now;
+            }
+        }
         return 11;
     }
     if (c2 == 0x13) {
-        const uint8_t me = s_fpMyAddr;
-        const uint8_t n  = s_fpGrantLen;
-        if (me == 0 || rad != me || (tad != ADDR_MASTER && tad != ADDR_DISPLAY) || n == 0) return 0;
-        UL_COPY(s_txBuf, s_fpGrant, n);
-        s_fpGrantSavedLen = n;
-        s_fpGrantLen = 0;
-        UL_ARM_TX(n, now, TxKind::Grant);
-        return n;
+        if (tad != ADDR_MASTER && tad != ADDR_DISPLAY) return 0;
+        for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+            const uint8_t me = s_fp[u].myAddr;
+            const uint8_t n  = s_fp[u].grantLen;
+            if (me != 0 && rad == me && n != 0) {
+                UL_COPY(s_txBuf, s_fp[u].grantBuf, n);
+                s_fp[u].grantSavedLen = n;
+                s_fp[u].grantLen = 0;
+                s_txGrantUnit = (int8_t)u;
+                UL_ARM_TX(n, now, TxKind::Grant);
+                return n;
+            }
+        }
+        return 0;
     }
     return 0;
 }
@@ -326,17 +366,19 @@ static inline int __attribute__((always_inline)) recoverSlippedFrame(uint32_t no
     const uint64_t r = ((uint64_t)s_rxBuf[0] << 39) | ((uint64_t)s_rxBuf[1] << 31) |
                        ((uint64_t)s_rxBuf[2] << 23) | ((uint64_t)s_rxBuf[3] << 15) |
                        ((uint64_t)s_rxBuf[4] << 7)  | (uint64_t)(s_rxByte & 0x7F);
-    const uint8_t pa = s_fpPingAddr;
-    const uint8_t me = s_fpMyAddr;
-    uint64_t cand[5];
+    uint64_t cand[NUM_CHANGERS * 4 + 1];
     int n = 0;
-    if (pa != 0) {
-        cand[n++] = frame6(pa, ADDR_MASTER, 0x12);
-        cand[n++] = frame6(pa, ADDR_DISPLAY, 0x12);
-    }
-    if (me != 0) {
-        cand[n++] = frame6(me, ADDR_MASTER, 0x13);
-        cand[n++] = frame6(me, ADDR_DISPLAY, 0x13);
+    for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+        const uint8_t pa = s_fp[u].pingAddr;
+        const uint8_t me = s_fp[u].myAddr;
+        if (pa != 0) {
+            cand[n++] = frame6(pa, ADDR_MASTER, 0x12);
+            cand[n++] = frame6(pa, ADDR_DISPLAY, 0x12);
+        }
+        if (me != 0) {
+            cand[n++] = frame6(me, ADDR_MASTER, 0x13);
+            cand[n++] = frame6(me, ADDR_DISPLAY, 0x13);
+        }
     }
     cand[n++] = frame6(ADDR_BROADCAST, ADDR_MASTER, 0x15);
 
@@ -445,11 +487,13 @@ static void IRAM_ATTR onClockEdge(void*)
                     // Ostatni bajt ramki to zawsze 0x00, wiec zwolnienie linii
                     // po jego ostatnim bicie nie zmienia odczytu mastera.
                     const TxKind doneKind = s_txKind;
+                    const int8_t doneUnit = s_txGrantUnit;
                     UL_TX_RELEASE();
                     s_stTxDone++;
-                    if (doneKind == TxKind::Grant) {
-                        s_fpGrantSavedLen = 0;
-                        s_grantsServed++;
+                    if (doneKind == TxKind::Grant && doneUnit >= 0 &&
+                        doneUnit < (int8_t)NUM_CHANGERS) {
+                        s_fp[doneUnit].grantSavedLen = 0;
+                        s_fp[doneUnit].grantsServed++;
                         notify = true;
                     }
                     UL_RX_RESET();
@@ -510,6 +554,9 @@ static void IRAM_ATTR onClockEdge(void*)
 bool begin(TaskHandle_t notifyTask)
 {
     s_task = notifyTask;
+    for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+        s_fp[u].status = 0x80;
+    }
 
     pinMode(PIN_BUS_ON, INPUT);
     pinMode(PIN_CLOCK, INPUT);
@@ -657,42 +704,70 @@ void service()
     portEXIT_CRITICAL(&s_mux);
 }
 
-void setFastPath(bool enabled, uint8_t pingAddr, uint8_t status, uint8_t myAddr)
+void setFastPathEnabled(bool enabled)
 {
     portENTER_CRITICAL(&s_mux);
-    s_fpEnabled  = enabled;
-    s_fpPingAddr = pingAddr;
-    s_fpStatus   = status;
-    s_fpMyAddr   = myAddr;
+    s_fpEnabled = enabled;
     portEXIT_CRITICAL(&s_mux);
 }
 
-void loadGrant(const uint8_t* bytes, int len, uint8_t claimMask)
+void setFastPathSlot(uint8_t unit, uint8_t pingAddr, uint8_t status, uint8_t myAddr)
 {
-    if (bytes == nullptr || len <= 0 || len > FRAME_MAX || claimMask == 0) return;
-    const uint8_t p1 = (uint8_t)(0x10 + 0x18 + 0x82 + claimMask);
-    const uint8_t claim[11] = { 0x10, 0x18, 0x82, claimMask, p1, 0x00, 0x00, 0x00, 0x00, p1, 0x00 };
+    if (unit >= NUM_CHANGERS) return;
     portENTER_CRITICAL(&s_mux);
-    for (int i = 0; i < len; ++i) s_fpGrant[i] = bytes[i];
-    for (int i = 0; i < 11; ++i) s_fpClaim[i] = claim[i];
-    s_fpClaimMask     = claimMask;
-    s_fpGrantLen      = (uint8_t)len;
-    s_fpGrantSavedLen = (uint8_t)len;
+    s_fp[unit].pingAddr = pingAddr;
+    s_fp[unit].status   = status;
+    s_fp[unit].myAddr   = myAddr;
     portEXIT_CRITICAL(&s_mux);
 }
 
-void clearGrant()
+void loadGrant(uint8_t unit, const uint8_t* bytes, int len, uint8_t claimMask)
 {
+    if (unit >= NUM_CHANGERS || bytes == nullptr || len <= 0 || len > FRAME_MAX || claimMask == 0) return;
     portENTER_CRITICAL(&s_mux);
-    s_fpGrantLen      = 0;
-    s_fpGrantSavedLen = 0;
+    FastPathSlot& sl = s_fp[unit];
+    for (int i = 0; i < len; ++i) sl.grantBuf[i] = bytes[i];
+    sl.claimMask     = claimMask;
+    sl.grantLen      = (uint8_t)len;
+    sl.grantSavedLen = (uint8_t)len;
     portEXIT_CRITICAL(&s_mux);
 }
 
-bool     grantLoaded()  { return s_fpGrantLen != 0; }
-uint32_t grantsServed() { return s_grantsServed; }
-uint32_t claimsSent()   { return s_claimsSent; }
-uint32_t lastClaimUs()  { return s_lastClaimUs; }
+void clearGrant(uint8_t unit)
+{
+    if (unit >= NUM_CHANGERS) return;
+    portENTER_CRITICAL(&s_mux);
+    s_fp[unit].grantLen      = 0;
+    s_fp[unit].grantSavedLen = 0;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void clearAllGrants()
+{
+    portENTER_CRITICAL(&s_mux);
+    for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+        s_fp[u].grantLen      = 0;
+        s_fp[u].grantSavedLen = 0;
+    }
+    portEXIT_CRITICAL(&s_mux);
+}
+
+bool grantLoaded(uint8_t unit)
+{
+    return (unit < NUM_CHANGERS) ? (s_fp[unit].grantLen != 0) : false;
+}
+
+bool anyGrantLoaded()
+{
+    for (int u = 0; u < (int)NUM_CHANGERS; ++u) {
+        if (s_fp[u].grantLen != 0) return true;
+    }
+    return false;
+}
+
+uint32_t grantsServed(uint8_t unit) { return (unit < NUM_CHANGERS) ? s_fp[unit].grantsServed : 0; }
+uint32_t claimsSent(uint8_t unit)   { return (unit < NUM_CHANGERS) ? s_fp[unit].claimsSent : 0; }
+uint32_t lastClaimUs(uint8_t unit)  { return (unit < NUM_CHANGERS) ? s_fp[unit].lastClaimUs : 0; }
 
 BreakResult trySlaveBreak()
 {

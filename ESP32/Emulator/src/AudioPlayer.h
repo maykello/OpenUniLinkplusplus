@@ -15,10 +15,14 @@
 #define AUDIO_VOLUME    18   // 0..21 (ESP32-audioI2S)
 
 bool     audioInit();
-bool     audioPlayTrack(uint8_t disc, uint8_t track, uint32_t startSec = 0);
+bool     audioPlayTrack(uint8_t unit, uint8_t disc, uint8_t track, uint32_t startSec = 0);
 void     audioStop();
+void     audioStopUnit(uint8_t unit);
 bool     audioIsPlaying();
+bool     audioIsPlayingUnit(uint8_t unit);
 bool     audioIsBusyChangingTrack();
+bool     audioIsBusyChangingTrackUnit(uint8_t unit);
+int8_t   audioActiveUnit();
 uint32_t audioGetCurrentTimeSec();
 uint32_t audioGetDurationSec();
 bool     audioSeekRelative(int deltaSec);
@@ -27,14 +31,15 @@ bool     audioSeekToSec(uint32_t targetSec);
 // Wycisza spam logów dekodera podczas skanowania FF/REW.
 void     audioSetInfoSquelch(bool squelch);
 
-uint8_t  audioGetTrackCount(uint8_t disc);
+uint8_t  audioGetTrackCount(uint8_t unit, uint8_t disc);
+uint16_t audioGetUnitTrackCount(uint8_t unit);
 uint16_t audioGetTotalTrackCount();
 bool     audioIndexReady();
-size_t   audioGetTrackName(uint8_t disc, uint8_t track, char* out, size_t maxLen);
-size_t   audioGetDiscName(uint8_t disc, char* out, size_t maxLen);
-uint8_t  audioFindNextNonEmptyDisc(uint8_t disc);
-uint8_t  audioFindPrevNonEmptyDisc(uint8_t disc);
-bool     audioSongFinished();
+size_t   audioGetTrackName(uint8_t unit, uint8_t disc, uint8_t track, char* out, size_t maxLen);
+size_t   audioGetDiscName(uint8_t unit, uint8_t disc, char* out, size_t maxLen);
+uint8_t  audioFindNextNonEmptyDisc(uint8_t unit, uint8_t disc);
+uint8_t  audioFindPrevNonEmptyDisc(uint8_t unit, uint8_t disc);
+bool     audioSongFinished(uint8_t unit);
 
 void     audioLoop();
 void     audioRescan();

@@ -1,99 +1,106 @@
 // =============================================================================
-// UnilinkScheduler.cpp — planowanie nadawania (kolejka TX, granty, Slave Break)
+// UnilinkScheduler.cpp — planowanie nadawania (kolejki TX, granty, Slave Break)
 // =============================================================================
 #include "UnilinkProtocolInternal.h"
 #include "Config.h"
 #include "Diagnostics.h"
+#include "MultiTestLogger.h"
 
 namespace UnilinkProtocol {
 namespace detail {
 
 namespace {
 
-void loadNextSlot(unsigned long now)
+void loadNextSlot(uint8_t unit, unsigned long now)
 {
-    const bool cdTextAllowed = (CdChanger::mechState() == MechState::Playing) &&
-                               !CdChanger::isSeeking() && !s_displayYielded &&
-                               s_shown.valid && (s_shown.status == 0x00) && (s_shown.seconds != 0xFF);
+    VirtualUnit& u = s_units[unit];
+    const bool cdTextAllowed = u.selected &&
+                               (CdChanger::mechState(unit) == MechState::Playing) &&
+                               !CdChanger::isSeeking(unit) && !u.displayYielded &&
+                               u.shown.valid && (u.shown.status == 0x00) && (u.shown.seconds != 0xFF);
 
-    // 1. Pilne ramki protokolowe (status 0x9C, DiscID 0xC5/0xD5, magazynek 0x95/0x97)
-    //    maja pierwszenstwo przed wszystkim.
-    if (!s_txQueue.isEmpty()) {
-        const int prio = s_txQueue.peekPriority();
+    // 1. Pilne ramki protokolowe (rejestracja 0x70, status 0x9C, DiscID 0xC5/0xD5,
+    //    magazynek 0x95/0x97) maja pierwszenstwo przed wszystkim — dzialaja tez dla
+    //    nieaktywnej zmieniarki (np. rejestracja po appoint lub odpowiedz na 84 95/97).
+    if (!u.txQueue.isEmpty()) {
+        const int prio = u.txQueue.peekPriority();
         if (prio < Tx::PRIO_CD_TEXT) {
             Tx::TxItem item;
-            if (s_txQueue.dequeue(item)) {
+            if (u.txQueue.dequeue(item)) {
                 if (item.len == 16 && item.bytes[2] == 0xC0) {
                     const DisplayKey qk = keyFromC0(item.bytes);
-                    const DisplayKey nk = keyNow();
+                    const DisplayKey nk = keyNow(unit);
                     if (qk.disc != nk.disc || qk.track != nk.track || qk.status != nk.status) {
-                        loadNextSlot(now);
+                        loadNextSlot(unit, now);
                         return;
                     }
                 }
-                s_slotClaimBase = UnilinkBus::claimsSent();
-                UnilinkBus::loadGrant(item.bytes, item.len, s_claimMask);
-                s_slotKind          = SlotKind::Queued;
-                s_slotCarriesScreen = (item.len == 16 && item.bytes[2] == 0xC0);
-                s_slotIsStatusC0    = s_slotCarriesScreen;
-                if (s_slotCarriesScreen) s_slotKey = keyFromC0(item.bytes);
+                u.slotClaimBase = UnilinkBus::claimsSent(unit);
+                UnilinkBus::loadGrant(unit, item.bytes, item.len, u.claimMask);
+                u.slotKind          = SlotKind::Queued;
+                u.slotCarriesScreen = (item.len == 16 && item.bytes[2] == 0xC0);
+                u.slotIsStatusC0    = u.slotCarriesScreen;
+                if (u.slotCarriesScreen) u.slotKey = keyFromC0(item.bytes);
                 return;
             }
         }
     }
 
-    // 2. Ramka ekranu (0xC0 lub 1 Hz tick 0x90) ma pierwszenstwo przed CD-TEXTem,
-    //    dzieki czemu licznik 1 Hz nigdy nie potyka sie w trakcie wysylania nazw.
-    if (needDisplayFrame(now)) {
-        loadDisplaySlot(now);
+    // 2. Ramka ekranu (0xC0 lub 1 Hz tick 0x90) ma pierwszenstwo przed CD-TEXTem.
+    if (needDisplayFrame(unit, now)) {
+        loadDisplaySlot(unit, now);
         return;
     }
 
     // 3. W oknie miedzy sekundami wysylamy oczekujace segmenty CD-TEXT (D2/DA/D7).
-    if (!s_txQueue.isEmpty() && cdTextAllowed) {
+    if (!u.txQueue.isEmpty() && cdTextAllowed) {
         Tx::TxItem item;
-        if (s_txQueue.dequeue(item)) {
-            s_slotClaimBase     = UnilinkBus::claimsSent();
-            UnilinkBus::loadGrant(item.bytes, item.len, s_claimMask);
-            s_slotKind          = SlotKind::Queued;
-            s_slotCarriesScreen = false;
-            s_slotIsStatusC0    = false;
+        if (u.txQueue.dequeue(item)) {
+            u.slotClaimBase     = UnilinkBus::claimsSent(unit);
+            UnilinkBus::loadGrant(unit, item.bytes, item.len, u.claimMask);
+            u.slotKind          = SlotKind::Queued;
+            u.slotCarriesScreen = false;
+            u.slotIsStatusC0    = false;
             return;
         }
     }
 
-    if (s_slotKind != SlotKind::None) {
-        UnilinkBus::clearGrant();
-        s_slotKind          = SlotKind::None;
-        s_slotCarriesScreen = false;
-        s_slotIsStatusC0    = false;
+    if (u.slotKind != SlotKind::None) {
+        UnilinkBus::clearGrant(unit);
+        u.slotKind          = SlotKind::None;
+        u.slotCarriesScreen = false;
+        u.slotIsStatusC0    = false;
     }
 }
 
-bool displaySlotStale()
+bool displaySlotStale(uint8_t unit)
 {
-    const DisplayKey k = keyNow();
-    if (k.disc != s_slotKey.disc || k.track != s_slotKey.track || k.status != s_slotKey.status) return true;
-    if (k.status == 0x00 && s_slotKey.seconds == 0xFF && k.seconds != 0xFF) return true;
-    if (s_slotKey.seconds == 0xFF) return false;
-    return k.minutes != s_slotKey.minutes || k.seconds != s_slotKey.seconds || k.flags != s_slotKey.flags;
+    const VirtualUnit& u = s_units[unit];
+    const DisplayKey k = keyNow(unit);
+    if (k.disc != u.slotKey.disc || k.track != u.slotKey.track || k.status != u.slotKey.status) return true;
+    if (k.status == 0x00 && u.slotKey.seconds == 0xFF && k.seconds != 0xFF) return true;
+    if (u.slotKey.seconds == 0xFF) return false;
+    return k.minutes != u.slotKey.minutes || k.seconds != u.slotKey.seconds || k.flags != u.slotKey.flags;
+}
+
+bool anyUnitAppointed()
+{
+    for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
+        if (s_units[i].appointed) return true;
+    }
+    return false;
 }
 
 void maybeBreak(unsigned long now)
 {
-    // Slot zawiera tylko ramki dozwolone w biezacym stanie (ekran wylacznie po
-    // wyborze zrodla), wiec Break nie zalezy od wyboru — rejestracja 30 31 70 ..
-    // po appoint idzie wlasnym Breakiem, jak w oryginale.
-    if (!s_busActive || !s_appointed) {
+    if (!s_busActive || !anyUnitAppointed()) {
         s_breakAwaitingPoll = false;
         return;
     }
-    // Ochrona przed kolizja z odpowiedzia wewnetrznych urzadzen radia (np. 0x3B lub 0x71).
     if ((long)(now - s_suppressBreakUntilMs) < 0) return;
 
     if (s_breakAwaitingPoll) {
         if (now - s_breakDoneMs < BREAK_POLL_WAIT_MS) return;
-        // Radio nie odpowiedzialo w oknie BREAK_POLL_WAIT_MS
         s_breakAwaitingPoll = false;
         s_stat.breakNoPoll++;
         if (s_breakFailStreak < 6) s_breakFailStreak++;
@@ -115,6 +122,7 @@ void maybeBreak(unsigned long now)
         s_noWaveStreak      = 0;
         s_stat.breaks++;
         Diagnostics::recordNote("BREAK");
+        MultiTestLogger::logFrame("BREAK", nullptr, 0);
     } else if (r == UnilinkBus::BreakResult::Busy) {
         s_nextBreakMs = after + BREAK_RETRY_BUSY_MS;
     } else {
@@ -128,121 +136,160 @@ void maybeBreak(unsigned long now)
 
 } // namespace
 
-void clearPendingTx()
+void clearPendingTx(uint8_t unit)
 {
-    s_txQueue.clear();
-    UnilinkBus::clearGrant();
-    s_slotKind          = SlotKind::None;
-    s_slotCarriesScreen = false;
-    s_slotIsStatusC0    = false;
+    if (unit >= NUM_CHANGERS) return;
+    VirtualUnit& u = s_units[unit];
+    u.txQueue.clear();
+    UnilinkBus::clearGrant(unit);
+    u.slotKind          = SlotKind::None;
+    u.slotCarriesScreen = false;
+    u.slotIsStatusC0    = false;
+}
+
+void clearAllPendingTx()
+{
+    for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
+        clearPendingTx(i);
+    }
     s_breakAwaitingPoll = false;
 }
 
-void loadDisplaySlot(unsigned long now)
+void loadDisplaySlot(uint8_t unit, unsigned long now)
 {
     (void)now;
+    if (unit >= NUM_CHANGERS) return;
+    VirtualUnit& u = s_units[unit];
     uint8_t f[16];
     DisplayKey key;
-    const int n = buildDisplayFrame(f, key);
-    s_slotClaimBase = UnilinkBus::claimsSent();
-    UnilinkBus::loadGrant(f, n, s_claimMask);
-    s_slotKind          = SlotKind::Display;
-    s_slotKey           = key;
-    s_slotCarriesScreen = true;
-    s_slotIsStatusC0    = (f[2] == 0xC0 || f[2] == 0x8E);
+    const int n = buildDisplayFrame(unit, f, key);
+    u.slotClaimBase = UnilinkBus::claimsSent(unit);
+    UnilinkBus::loadGrant(unit, f, n, u.claimMask);
+    u.slotKind          = SlotKind::Display;
+    u.slotKey           = key;
+    u.slotCarriesScreen = true;
+    u.slotIsStatusC0    = (f[2] == 0xC0 || f[2] == 0x8E);
 }
 
-void onTrackNavigated(unsigned long now)
+void onTrackNavigated(uint8_t unit, unsigned long now)
 {
-    clearPendingTx();
-    resetCdTextCache();
-    loadDisplaySlot(now);
+    clearPendingTx(unit);
+    resetCdTextCache(unit);
+    loadDisplaySlot(unit, now);
 }
 
 void trackGrants(unsigned long now)
 {
-    const uint32_t claims = UnilinkBus::claimsSent();
-    if (claims != s_claimsSeen) {
-        s_claimsSeen  = claims;
-        s_lastClaimMs = now;
-    }
-    const uint32_t served = UnilinkBus::grantsServed();
-    if (served != s_grantsSeen) {
-        s_grantsSeen = served;
-        if (s_slotKind != SlotKind::None && s_slotCarriesScreen) {
-            s_shown = s_slotKey;
-            if (s_shown.seconds != 0xFF) s_lastTimeFrameMs = now;
-            s_justEndedSeek = false;
+    for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
+        VirtualUnit& u = s_units[i];
+        const uint32_t claims = UnilinkBus::claimsSent(i);
+        if (claims != u.claimsSeen) {
+            u.claimsSeen  = claims;
+            u.lastClaimMs = now;
         }
-        s_slotKind          = SlotKind::None;
-        s_slotCarriesScreen = false;
-        s_slotIsStatusC0    = false;
+        const uint32_t served = UnilinkBus::grantsServed(i);
+        if (served != u.grantsSeen) {
+            u.grantsSeen = served;
+            if (u.slotKind != SlotKind::None && u.slotCarriesScreen) {
+                u.shown = u.slotKey;
+                if (u.shown.seconds != 0xFF) u.lastTimeFrameMs = now;
+                u.justEndedSeek = false;
+            }
+            u.slotKind          = SlotKind::None;
+            u.slotCarriesScreen = false;
+            u.slotIsStatusC0    = false;
+        }
     }
 }
 
 void scheduleTx(unsigned long now)
 {
-    if (!s_appointed || !s_busActive) {
-        if (s_slotKind != SlotKind::None) {
-            UnilinkBus::clearGrant();
-            s_slotKind          = SlotKind::None;
-            s_slotCarriesScreen = false;
-            s_slotIsStatusC0    = false;
+    if (!s_busActive) {
+        for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
+            VirtualUnit& u = s_units[i];
+            if (u.slotKind != SlotKind::None) {
+                UnilinkBus::clearGrant(i);
+                u.slotKind          = SlotKind::None;
+                u.slotCarriesScreen = false;
+                u.slotIsStatusC0    = false;
+            }
         }
         s_breakAwaitingPoll = false;
         return;
     }
 
-    // Nie ruszamy slotu ani nie wywolujemy Slave Break, dopoki przerwanie
-    // aktualnie taktuje odpowiedz na magistrali.
     if (UnilinkBus::isTransmitting()) return;
 
-    const MechState ms = CdChanger::mechState();
-    if (ms == MechState::Init || !s_selected || s_displayYielded) {
-        if (s_slotKind == SlotKind::Display) {
-            UnilinkBus::clearGrant();
-            s_slotKind          = SlotKind::None;
-            s_slotCarriesScreen = false;
-            s_slotIsStatusC0    = false;
-        }
-        if (s_txQueue.isEmpty() || s_displayYielded) {
-            s_breakAwaitingPoll = false;
-            return;
-        }
-    }
+    bool anyNeedsBreak = false;
 
-    // Jezeli przerwanie odrzucilo nadawanie grantu (abort) i przywrocilo bufor,
-    // ale s_slotKind byl juz wyczyszczony lub odwrotnie, synchronizujemy stan.
-    if (s_slotKind != SlotKind::None && !UnilinkBus::grantLoaded()) {
-        s_slotKind          = SlotKind::None;
-        s_slotCarriesScreen = false;
-        s_slotIsStatusC0    = false;
-    }
+    for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
+        VirtualUnit& u = s_units[i];
+        if (!u.appointed) {
+            if (u.slotKind != SlotKind::None) {
+                UnilinkBus::clearGrant(i);
+                u.slotKind          = SlotKind::None;
+                u.slotCarriesScreen = false;
+                u.slotIsStatusC0    = false;
+            }
+            continue;
+        }
 
-    const bool claimInFlight = (s_slotKind != SlotKind::None) &&
-                               UnilinkBus::claimsSent() != s_slotClaimBase &&
-                               (now - s_lastClaimMs) < CLAIM_GRANT_WAIT_MS;
-    if (!claimInFlight) {
-        if (s_slotKind == SlotKind::None) {
-            loadNextSlot(now);
-        } else if (s_slotKind == SlotKind::Display) {
-            if (ms == MechState::Init || !s_selected || s_displayYielded) {
-                UnilinkBus::clearGrant();
-                s_slotKind          = SlotKind::None;
-                s_slotCarriesScreen = false;
-                s_slotIsStatusC0    = false;
-            } else if (!s_txQueue.isEmpty() && s_txQueue.peekPriority() < Tx::PRIO_CD_TEXT) {
-                // Pilne zadanie protokolowe (np. 84 95 / 84 97 / 9C / D5) zastepuje slot ekranu
-                // TYLKO jesli slot NIE niesie ramki statusu 0xC0/0x8E (ekran musi zobaczyc zmiane natychmiast)
-                if (!s_slotIsStatusC0) {
-                    loadNextSlot(now);
+        const MechState ms = CdChanger::mechState(i);
+        if (ms == MechState::Init || !u.selected || u.displayYielded) {
+            if (u.slotKind == SlotKind::Display) {
+                UnilinkBus::clearGrant(i);
+                u.slotKind          = SlotKind::None;
+                u.slotCarriesScreen = false;
+                u.slotIsStatusC0    = false;
+            }
+            if (u.txQueue.isEmpty() || u.displayYielded) {
+                // Jezeli w slocie jest juz np. rejestracja 0x70, nadal potrzebujemy Breaka!
+                if (u.slotKind != SlotKind::None && !u.displayYielded) {
+                    const bool inFlight = UnilinkBus::claimsSent(i) != u.slotClaimBase &&
+                                          (now - u.lastClaimMs) < CLAIM_GRANT_WAIT_MS;
+                    if (!inFlight) anyNeedsBreak = true;
                 }
-            } else if (displaySlotStale()) {
-                loadDisplaySlot(now);
+                continue;
             }
         }
+
+        if (u.slotKind != SlotKind::None && !UnilinkBus::grantLoaded(i)) {
+            u.slotKind          = SlotKind::None;
+            u.slotCarriesScreen = false;
+            u.slotIsStatusC0    = false;
+        }
+
+        const bool claimInFlight = (u.slotKind != SlotKind::None) &&
+                                   UnilinkBus::claimsSent(i) != u.slotClaimBase &&
+                                   (now - u.lastClaimMs) < CLAIM_GRANT_WAIT_MS;
+        if (!claimInFlight) {
+            if (u.slotKind == SlotKind::None) {
+                loadNextSlot(i, now);
+            } else if (u.slotKind == SlotKind::Display) {
+                if (ms == MechState::Init || !u.selected || u.displayYielded) {
+                    UnilinkBus::clearGrant(i);
+                    u.slotKind          = SlotKind::None;
+                    u.slotCarriesScreen = false;
+                    u.slotIsStatusC0    = false;
+                } else if (!u.txQueue.isEmpty() && u.txQueue.peekPriority() < Tx::PRIO_CD_TEXT) {
+                    if (!u.slotIsStatusC0) {
+                        loadNextSlot(i, now);
+                    }
+                } else if (displaySlotStale(i)) {
+                    loadDisplaySlot(i, now);
+                }
+            }
+        }
+        if (u.slotKind != SlotKind::None && !claimInFlight) {
+            anyNeedsBreak = true;
+        }
     }
-    if (s_slotKind != SlotKind::None && !claimInFlight) maybeBreak(now);
+
+    if (anyNeedsBreak) {
+        maybeBreak(now);
+    } else if (!UnilinkBus::anyGrantLoaded()) {
+        s_breakAwaitingPoll = false;
+    }
 }
 
 } // namespace detail

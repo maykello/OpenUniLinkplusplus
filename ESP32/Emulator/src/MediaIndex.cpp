@@ -23,14 +23,14 @@ constexpr size_t MAX_DISC_LABEL_LEN = 48;
 constexpr size_t MAX_TRACK_NAME_LEN = 128;
 
 struct DiscData {
-    char    dirName[MAX_DISC_DIR_LEN];    // np. "CD01.ABBA"
+    char    dirName[MAX_DISC_DIR_LEN];    // np. "ZM1CD01.ABBA"
     char    label[MAX_DISC_LABEL_LEN];    // np. "ABBA"
     uint8_t trackCount;
     char    tracks[MAX_TRACKS_STORED][MAX_TRACK_NAME_LEN];
 };
 
 struct IndexBuffer {
-    DiscData discs[MAX_DISCS + 1]; // indeks 1..14, [0] nieużywany
+    DiscData discs[NUM_CHANGERS][MAX_DISCS + 1]; // [unit 0..NUM_CHANGERS-1][disc 1..14]
 };
 
 IndexBuffer*  s_buf[2]       = { nullptr, nullptr };
@@ -69,32 +69,60 @@ void sortTracks(char arr[][MAX_TRACK_NAME_LEN], int count) {
     }
 }
 
-// Rozpoznanie katalogu płyty: "CDnn" albo "CDnn.Nazwa".
-// Zwraca numer płyty 1..MAX_DISCS, albo 0 gdy nazwa nie pasuje.
-uint8_t parseDiscDir(const char* dirName, char* labelOut, size_t labelMax) {
-    if (!dirName || !labelOut || labelMax == 0) return 0;
+// Rozpoznanie katalogu płyty: "ZM<u1..N>CD<dd>" albo "ZM<u1..N>CD<dd>.Nazwa"
+// (np. "ZM1CD01", "ZM1CD02.Pink Floyd", "ZM2CD14", akceptuje też "ZM01CD01").
+// Zwraca true jeśli nazwa pasuje; ustawia unitOut (0-based) i discOut (1..MAX_DISCS).
+bool parseDiscDir(const char* dirName, uint8_t& unitOut, uint8_t& discOut,
+                  char* labelOut, size_t labelMax) {
+    if (!dirName || !labelOut || labelMax == 0) return false;
     const size_t len = strlen(dirName);
-    if (len < 4) return 0;
+    if (len < 7) return false; // min "ZM1CD01"
 
-    const char c0 = dirName[0];
-    const char c1 = dirName[1];
-    if ((c0 != 'C' && c0 != 'c') || (c1 != 'D' && c1 != 'd')) return 0;
-    if (dirName[2] < '0' || dirName[2] > '9') return 0;
-    if (dirName[3] < '0' || dirName[3] > '9') return 0;
-
-    const int num = (dirName[2] - '0') * 10 + (dirName[3] - '0');
-    if (num < 1 || num > MAX_DISCS) return 0;
-
-    if (len == 4) {
-        strlcpy(labelOut, dirName, labelMax);
-        return (uint8_t)num;
+    // Prefiks "ZM" (bez rozróżniania wielkości liter)
+    if ((dirName[0] != 'Z' && dirName[0] != 'z') ||
+        (dirName[1] != 'M' && dirName[1] != 'm')) {
+        return false;
     }
 
-    // Po numerze dopuszczamy WYŁĄCZNIE kropkę, żeby np. "CD01backup" nie
-    // przechwycił slotu 1 przypadkiem.
-    if (dirName[4] != '.') return 0;
+    // Numer zmieniarki: 1 lub 2 cyfry (np. "1", "2", "01", "02")
+    size_t pos = 2;
+    int unitNum = 0;
+    int unitDigits = 0;
+    while (pos < len && unitDigits < 2 && dirName[pos] >= '0' && dirName[pos] <= '9') {
+        unitNum = unitNum * 10 + (dirName[pos] - '0');
+        pos++;
+        unitDigits++;
+    }
+    if (unitDigits == 0 || unitNum < 1 || unitNum > (int)NUM_CHANGERS) return false;
 
-    const char* rest = dirName + 5;
+    // Następnie dokładnie "CD" + 2 cyfry numeru płyty (01..14)
+    if (pos + 4 > len) return false;
+    if ((dirName[pos] != 'C' && dirName[pos] != 'c') ||
+        (dirName[pos + 1] != 'D' && dirName[pos + 1] != 'd')) {
+        return false;
+    }
+    pos += 2;
+    if (dirName[pos] < '0' || dirName[pos] > '9' ||
+        dirName[pos + 1] < '0' || dirName[pos + 1] > '9') {
+        return false;
+    }
+    const int discNum = (dirName[pos] - '0') * 10 + (dirName[pos + 1] - '0');
+    pos += 2;
+    if (discNum < 1 || discNum > MAX_DISCS) return false;
+
+    unitOut = (uint8_t)(unitNum - 1);
+    discOut = (uint8_t)discNum;
+
+    if (pos == len) {
+        strlcpy(labelOut, dirName, labelMax);
+        return true;
+    }
+
+    // Po numerze płyty dopuszczamy WYŁĄCZNIE kropkę, żeby np. "ZM1CD01backup"
+    // nie przechwycił slotu 1 przypadkiem.
+    if (dirName[pos] != '.') return false;
+
+    const char* rest = dirName + pos + 1;
     while (*rest == ' ' || *rest == '\t') rest++;
     size_t restLen = strlen(rest);
     while (restLen > 0 && (rest[restLen - 1] == ' ' || rest[restLen - 1] == '\t')) {
@@ -106,11 +134,11 @@ uint8_t parseDiscDir(const char* dirName, char* labelOut, size_t labelMax) {
         memcpy(labelOut, rest, n);
         labelOut[n] = '\0';
     } else {
-        size_t n = (4 < labelMax - 1) ? 4 : (labelMax - 1);
+        size_t n = (pos < labelMax - 1) ? pos : (labelMax - 1);
         memcpy(labelOut, dirName, n);
         labelOut[n] = '\0';
     }
-    return (uint8_t)num;
+    return true;
 }
 
 void publishStaging(uint8_t stagingSlot) {
@@ -132,7 +160,7 @@ void performDeepScan() {
 
     fs::FS& fs = usbDriveGetFS();
 
-    // Krok 1: przypisz katalogi z nośnika do slotów płyt
+    // Krok 1: przypisz katalogi ZM<u1..N>CD<01..14> z nośnika do slotów płyt
     File root = fs.open("/");
     if (root && root.isDirectory()) {
         File entry;
@@ -140,10 +168,11 @@ void performDeepScan() {
             if (entry.isDirectory()) {
                 const char* name = getBasenamePtr(entry.name());
                 char label[MAX_DISC_LABEL_LEN];
-                const uint8_t d = parseDiscDir(name, label, sizeof(label));
-                if (d != 0 && staging->discs[d].dirName[0] == '\0') {
-                    strlcpy(staging->discs[d].dirName, name, MAX_DISC_DIR_LEN);
-                    strlcpy(staging->discs[d].label, label, MAX_DISC_LABEL_LEN);
+                uint8_t u = 0, d = 0;
+                if (parseDiscDir(name, u, d, label, sizeof(label)) &&
+                    staging->discs[u][d].dirName[0] == '\0') {
+                    strlcpy(staging->discs[u][d].dirName, name, MAX_DISC_DIR_LEN);
+                    strlcpy(staging->discs[u][d].label, label, MAX_DISC_LABEL_LEN);
                 }
             }
             entry.close();
@@ -154,53 +183,55 @@ void performDeepScan() {
     if (!usbDriveIsMounted()) return;
 
     // Krok 2: zbierz pliki audio z każdego znalezionego katalogu
-    for (int d = 1; d <= MAX_DISCS; d++) {
-        if (!usbDriveIsMounted()) return;
+    for (uint8_t u = 0; u < NUM_CHANGERS; u++) {
+        for (int d = 1; d <= MAX_DISCS; d++) {
+            if (!usbDriveIsMounted()) return;
 
-        DiscData& disc = staging->discs[d];
-        if (disc.dirName[0] == '\0') {
-            disc.trackCount = 0;
-            continue;
-        }
-
-        char dirPath[MAX_DISC_DIR_LEN + 2];
-        snprintf(dirPath, sizeof(dirPath), "/%s", disc.dirName);
-
-        File dir = fs.open(dirPath);
-        if (!dir || !dir.isDirectory()) {
-            if (dir) dir.close();
-            disc.trackCount = 0;
-            continue;
-        }
-
-        int count = 0;
-        File entry;
-        while (usbDriveIsMounted() && count < (int)MAX_TRACKS_STORED && (entry = dir.openNextFile())) {
-            if (entry.isDirectory()) {
-                entry.close();
+            DiscData& disc = staging->discs[u][d];
+            if (disc.dirName[0] == '\0') {
+                disc.trackCount = 0;
                 continue;
             }
-            const char* name = getBasenamePtr(entry.name());
-            if (isAudioFile(name)) {
-                strlcpy(disc.tracks[count], name, MAX_TRACK_NAME_LEN);
-                count++;
+
+            char dirPath[MAX_DISC_DIR_LEN + 2];
+            snprintf(dirPath, sizeof(dirPath), "/%s", disc.dirName);
+
+            File dir = fs.open(dirPath);
+            if (!dir || !dir.isDirectory()) {
+                if (dir) dir.close();
+                disc.trackCount = 0;
+                continue;
             }
-            entry.close();
+
+            int count = 0;
+            File entry;
+            while (usbDriveIsMounted() && count < (int)MAX_TRACKS_STORED && (entry = dir.openNextFile())) {
+                if (entry.isDirectory()) {
+                    entry.close();
+                    continue;
+                }
+                const char* name = getBasenamePtr(entry.name());
+                if (isAudioFile(name)) {
+                    strlcpy(disc.tracks[count], name, MAX_TRACK_NAME_LEN);
+                    count++;
+                }
+                entry.close();
+            }
+            dir.close();
+
+            if (!usbDriveIsMounted()) return;
+
+            if (count == 0) {
+                disc.trackCount = 0;
+                continue;
+            }
+
+            sortTracks(disc.tracks, count);
+            disc.trackCount = (uint8_t)count;
+
+            Serial.printf("[Audio] ZM%uCD%02d [%s] nazwa=\"%s\": %d track(ów)\n",
+                          (unsigned)(u + 1), d, disc.dirName, disc.label, count);
         }
-        dir.close();
-
-        if (!usbDriveIsMounted()) return;
-
-        if (count == 0) {
-            disc.trackCount = 0;
-            continue;
-        }
-
-        sortTracks(disc.tracks, count);
-        disc.trackCount = (uint8_t)count;
-
-        Serial.printf("[Audio] CD%02d [%s] nazwa=\"%s\": %d track(ów)\n",
-                      d, disc.dirName, disc.label, count);
     }
 
     if (!usbDriveIsMounted()) return;
@@ -247,30 +278,32 @@ bool saveIndexToFile() {
         return false;
     }
 
-    file.printf("UNILINK_INDEX_V3|%lu\n", (unsigned long)fre_clust);
-    for (int d = 1; d <= MAX_DISCS; d++) {
-        char dirName[MAX_DISC_DIR_LEN];
-        char label[MAX_DISC_LABEL_LEN];
-        uint8_t cnt = 0;
+    file.printf("UNILINK_INDEX_V4|%lu\n", (unsigned long)fre_clust);
+    for (uint8_t u = 0; u < NUM_CHANGERS; u++) {
+        for (int d = 1; d <= MAX_DISCS; d++) {
+            char dirName[MAX_DISC_DIR_LEN];
+            char label[MAX_DISC_LABEL_LEN];
+            uint8_t cnt = 0;
 
-        portENTER_CRITICAL(&s_mux);
-        const DiscData& srcDisc = s_buf[s_activeSlot]->discs[d];
-        cnt = srcDisc.trackCount;
-        if (cnt > 0) {
-            strlcpy(dirName, srcDisc.dirName, sizeof(dirName));
-            strlcpy(label, srcDisc.label, sizeof(label));
-        }
-        portEXIT_CRITICAL(&s_mux);
-
-        if (cnt == 0) continue;
-        file.printf("%d|%s|%s|%d\n", d, dirName, label, cnt);
-
-        for (int t = 0; t < cnt; t++) {
-            char trackNameBuf[MAX_TRACK_NAME_LEN];
             portENTER_CRITICAL(&s_mux);
-            strlcpy(trackNameBuf, s_buf[s_activeSlot]->discs[d].tracks[t], sizeof(trackNameBuf));
+            const DiscData& srcDisc = s_buf[s_activeSlot]->discs[u][d];
+            cnt = srcDisc.trackCount;
+            if (cnt > 0) {
+                strlcpy(dirName, srcDisc.dirName, sizeof(dirName));
+                strlcpy(label, srcDisc.label, sizeof(label));
+            }
             portEXIT_CRITICAL(&s_mux);
-            file.printf("%d|%s\n", d, trackNameBuf);
+
+            if (cnt == 0) continue;
+            file.printf("%u|%d|%s|%s|%d\n", (unsigned)u, d, dirName, label, cnt);
+
+            for (int t = 0; t < cnt; t++) {
+                char trackNameBuf[MAX_TRACK_NAME_LEN];
+                portENTER_CRITICAL(&s_mux);
+                strlcpy(trackNameBuf, s_buf[s_activeSlot]->discs[u][d].tracks[t], sizeof(trackNameBuf));
+                portEXIT_CRITICAL(&s_mux);
+                file.printf("%u|%d|%s\n", (unsigned)u, d, trackNameBuf);
+            }
         }
     }
     file.close();
@@ -311,7 +344,7 @@ bool loadIndexFromFile() {
         return false;
     }
     *pipe = '\0';
-    if (strcmp(line, "UNILINK_INDEX_V3") != 0) {
+    if (strcmp(line, "UNILINK_INDEX_V4") != 0) {
         Serial.println("[Audio] Zła wersja pliku indeksu lub uszkodzony nagłówek.");
         file.close();
         return false;
@@ -329,6 +362,7 @@ bool loadIndexFromFile() {
     IndexBuffer* staging = s_buf[stagingSlot];
     memset(staging, 0, sizeof(IndexBuffer));
 
+    int currentUnit = -1;
     int currentDisc = 0;
     int expectedTracks = 0;
     int loadedTracks = 0;
@@ -336,10 +370,17 @@ bool loadIndexFromFile() {
     while (readLineFromFile(file, line, sizeof(line))) {
         if (line[0] == '\0') continue;
 
-        char* p1 = strchr(line, '|');
+        char* p0 = strchr(line, '|');
+        if (!p0) continue;
+        *p0 = '\0';
+        int unit = atoi(line);
+        if (unit < 0 || unit >= (int)NUM_CHANGERS) continue;
+
+        char* rest0 = p0 + 1;
+        char* p1 = strchr(rest0, '|');
         if (!p1) continue;
         *p1 = '\0';
-        int disc = atoi(line);
+        int disc = atoi(rest0);
         if (disc < 1 || disc > MAX_DISCS) continue;
 
         char* rest1 = p1 + 1;
@@ -350,17 +391,19 @@ bool loadIndexFromFile() {
             char* p3 = strchr(rest2, '|');
             if (p3) {
                 *p3 = '\0';
+                currentUnit = unit;
                 currentDisc = disc;
-                strlcpy(staging->discs[currentDisc].dirName, rest1, MAX_DISC_DIR_LEN);
-                strlcpy(staging->discs[currentDisc].label, rest2, MAX_DISC_LABEL_LEN);
+                strlcpy(staging->discs[currentUnit][currentDisc].dirName, rest1, MAX_DISC_DIR_LEN);
+                strlcpy(staging->discs[currentUnit][currentDisc].label, rest2, MAX_DISC_LABEL_LEN);
                 expectedTracks = atoi(p3 + 1);
                 loadedTracks = 0;
             }
         } else {
-            if (disc == currentDisc && loadedTracks < expectedTracks && loadedTracks < (int)MAX_TRACKS_STORED) {
-                strlcpy(staging->discs[currentDisc].tracks[loadedTracks], rest1, MAX_TRACK_NAME_LEN);
+            if (unit == currentUnit && disc == currentDisc &&
+                loadedTracks < expectedTracks && loadedTracks < (int)MAX_TRACKS_STORED) {
+                strlcpy(staging->discs[currentUnit][currentDisc].tracks[loadedTracks], rest1, MAX_TRACK_NAME_LEN);
                 loadedTracks++;
-                staging->discs[currentDisc].trackCount = (uint8_t)loadedTracks;
+                staging->discs[currentUnit][currentDisc].trackCount = (uint8_t)loadedTracks;
             }
         }
     }
@@ -371,11 +414,13 @@ bool loadIndexFromFile() {
     publishStaging(stagingSlot);
     Serial.println("[Audio] Pomyślnie wczytano indeks z wbudowanej pamięci.");
 
-    for (int d = 1; d <= MAX_DISCS; d++) {
-        if (staging->discs[d].trackCount > 0) {
-            Serial.printf("[Audio-Index] CD%02d [%s] nazwa=\"%s\": %d track(ów)\n",
-                          d, staging->discs[d].dirName, staging->discs[d].label,
-                          staging->discs[d].trackCount);
+    for (uint8_t u = 0; u < NUM_CHANGERS; u++) {
+        for (int d = 1; d <= MAX_DISCS; d++) {
+            if (staging->discs[u][d].trackCount > 0) {
+                Serial.printf("[Audio-Index] ZM%uCD%02d [%s] nazwa=\"%s\": %d track(ów)\n",
+                              (unsigned)(u + 1), d, staging->discs[u][d].dirName,
+                              staging->discs[u][d].label, staging->discs[u][d].trackCount);
+            }
         }
     }
     return true;
@@ -470,9 +515,9 @@ void saveIfPending() {
     saveIndexToFile();
 }
 
-bool findTrackPath(uint8_t disc, uint8_t track, char* outPath, size_t pathLen) {
+bool findTrackPath(uint8_t unit, uint8_t disc, uint8_t track, char* outPath, size_t pathLen) {
     if (!usbDriveIsMounted() || !s_ready) return false;
-    if (disc < 1 || disc > MAX_DISCS || track < 1) return false;
+    if (unit >= NUM_CHANGERS || disc < 1 || disc > MAX_DISCS || track < 1) return false;
 
     char dirName[MAX_DISC_DIR_LEN];
     char filename[MAX_TRACK_NAME_LEN];
@@ -480,7 +525,7 @@ bool findTrackPath(uint8_t disc, uint8_t track, char* outPath, size_t pathLen) {
 
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
-        const DiscData& d = s_buf[s_activeSlot]->discs[disc];
+        const DiscData& d = s_buf[s_activeSlot]->discs[unit][disc];
         if (track <= d.trackCount && d.dirName[0] != '\0' && d.tracks[track - 1][0] != '\0') {
             strlcpy(dirName, d.dirName, sizeof(dirName));
             strlcpy(filename, d.tracks[track - 1], sizeof(filename));
@@ -494,15 +539,29 @@ bool findTrackPath(uint8_t disc, uint8_t track, char* outPath, size_t pathLen) {
     return true;
 }
 
-uint8_t trackCount(uint8_t disc) {
-    if (!s_ready || disc < 1 || disc > MAX_DISCS) return 0;
+uint8_t trackCount(uint8_t unit, uint8_t disc) {
+    if (!s_ready || unit >= NUM_CHANGERS || disc < 1 || disc > MAX_DISCS) return 0;
     uint8_t cnt = 0;
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
-        cnt = s_buf[s_activeSlot]->discs[disc].trackCount;
+        cnt = s_buf[s_activeSlot]->discs[unit][disc].trackCount;
     }
     portEXIT_CRITICAL(&s_mux);
     return cnt;
+}
+
+uint16_t unitTrackCount(uint8_t unit) {
+    if (!s_ready || unit >= NUM_CHANGERS) return 0;
+    uint16_t total = 0;
+    portENTER_CRITICAL(&s_mux);
+    if (s_ready && s_buf[s_activeSlot] != nullptr) {
+        const IndexBuffer* idx = s_buf[s_activeSlot];
+        for (int i = 1; i <= MAX_DISCS; i++) {
+            total += idx->discs[unit][i].trackCount;
+        }
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return total;
 }
 
 uint16_t totalTrackCount() {
@@ -511,17 +570,19 @@ uint16_t totalTrackCount() {
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
         const IndexBuffer* idx = s_buf[s_activeSlot];
-        for (int i = 1; i <= MAX_DISCS; i++) {
-            total += idx->discs[i].trackCount;
+        for (uint8_t u = 0; u < NUM_CHANGERS; u++) {
+            for (int i = 1; i <= MAX_DISCS; i++) {
+                total += idx->discs[u][i].trackCount;
+            }
         }
     }
     portEXIT_CRITICAL(&s_mux);
     return total;
 }
 
-size_t trackName(uint8_t disc, uint8_t track, char* out, size_t maxLen) {
+size_t trackName(uint8_t unit, uint8_t disc, uint8_t track, char* out, size_t maxLen) {
     if (out && maxLen > 0) out[0] = '\0';
-    if (!s_ready || disc < 1 || disc > MAX_DISCS || track < 1) return 0;
+    if (!s_ready || unit >= NUM_CHANGERS || disc < 1 || disc > MAX_DISCS || track < 1) return 0;
 
     char buf[MAX_TRACK_NAME_LEN];
     buf[0] = '\0';
@@ -529,7 +590,7 @@ size_t trackName(uint8_t disc, uint8_t track, char* out, size_t maxLen) {
 
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
-        const DiscData& d = s_buf[s_activeSlot]->discs[disc];
+        const DiscData& d = s_buf[s_activeSlot]->discs[unit][disc];
         if (track <= d.trackCount && d.tracks[track - 1][0] != '\0') {
             strlcpy(buf, d.tracks[track - 1], sizeof(buf));
             ok = true;
@@ -543,9 +604,9 @@ size_t trackName(uint8_t disc, uint8_t track, char* out, size_t maxLen) {
     return copyBounded(buf, out, maxLen);
 }
 
-size_t discName(uint8_t disc, char* out, size_t maxLen) {
+size_t discName(uint8_t unit, uint8_t disc, char* out, size_t maxLen) {
     if (out && maxLen > 0) out[0] = '\0';
-    if (disc < 1 || disc > MAX_DISCS) return 0;
+    if (unit >= NUM_CHANGERS || disc < 1 || disc > MAX_DISCS) return 0;
 
     char buf[MAX_DISC_LABEL_LEN];
     buf[0] = '\0';
@@ -554,7 +615,7 @@ size_t discName(uint8_t disc, char* out, size_t maxLen) {
     if (s_ready) {
         portENTER_CRITICAL(&s_mux);
         if (s_ready && s_buf[s_activeSlot] != nullptr) {
-            const DiscData& d = s_buf[s_activeSlot]->discs[disc];
+            const DiscData& d = s_buf[s_activeSlot]->discs[unit][disc];
             if (d.label[0] != '\0') {
                 strlcpy(buf, d.label, sizeof(buf));
                 hasLabel = true;
@@ -567,20 +628,20 @@ size_t discName(uint8_t disc, char* out, size_t maxLen) {
         return copyBounded(buf, out, maxLen);
     }
 
-    char fallback[8];
-    snprintf(fallback, sizeof(fallback), "CD%02d", disc);
+    char fallback[12];
+    snprintf(fallback, sizeof(fallback), "ZM%uCD%02d", (unsigned)(unit + 1), disc);
     return copyBounded(fallback, out, maxLen);
 }
 
-uint8_t findNextNonEmptyDisc(uint8_t disc) {
-    if (!s_ready) return 0;
+uint8_t findNextNonEmptyDisc(uint8_t unit, uint8_t disc) {
+    if (!s_ready || unit >= NUM_CHANGERS) return 0;
     uint8_t res = 0;
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
         const IndexBuffer* idx = s_buf[s_activeSlot];
         for (int i = 1; i <= MAX_DISCS; i++) {
             uint8_t candidate = ((disc - 1 + i) % MAX_DISCS) + 1;
-            if (idx->discs[candidate].trackCount > 0) {
+            if (idx->discs[unit][candidate].trackCount > 0) {
                 res = candidate;
                 break;
             }
@@ -590,15 +651,15 @@ uint8_t findNextNonEmptyDisc(uint8_t disc) {
     return res;
 }
 
-uint8_t findPrevNonEmptyDisc(uint8_t disc) {
-    if (!s_ready) return 0;
+uint8_t findPrevNonEmptyDisc(uint8_t unit, uint8_t disc) {
+    if (!s_ready || unit >= NUM_CHANGERS) return 0;
     uint8_t res = 0;
     portENTER_CRITICAL(&s_mux);
     if (s_ready && s_buf[s_activeSlot] != nullptr) {
         const IndexBuffer* idx = s_buf[s_activeSlot];
         for (int i = 1; i <= MAX_DISCS; i++) {
             uint8_t candidate = ((disc - 1 - i + MAX_DISCS) % MAX_DISCS) + 1;
-            if (idx->discs[candidate].trackCount > 0) {
+            if (idx->discs[unit][candidate].trackCount > 0) {
                 res = candidate;
                 break;
             }

@@ -74,21 +74,26 @@ void abortTx();
 // Straznik nadawania — wolac w kazdej iteracji zadania protokolu.
 void service();
 
-// --- SZYBKA SCIEZKA W PRZERWANIU ---
+// --- SZYBKA SCIEZKA W PRZERWANIU (WIELU WIRTUALNYCH SLAVE'OW) ---
 // enabled  : wolno odpowiadac (BUS_ON stabilnie wysoki),
+// unit     : indeks wirtualnej zmieniarki (0 .. NUM_CHANGERS - 1),
 // pingAddr : adres, pod ktorym odpowiadamy na 01 12 (0 = nie odpowiadamy),
 // status   : bajt statusu mechanizmu w odpowiedzi na ping,
 // myAddr   : przydzielony adres (granty 01 13), 0 gdy brak.
-void setFastPath(bool enabled, uint8_t pingAddr, uint8_t status, uint8_t myAddr);
+void setFastPathEnabled(bool enabled);
+void setFastPathSlot(uint8_t unit, uint8_t pingAddr, uint8_t status, uint8_t myAddr);
 
-// Ramka, ktora przerwanie wysle na najblizszy grant 01 13. Dopoki jest
-// zaladowana, na kazde 18 10 01 15 zglaszamy sie maska `claimMask`.
-void loadGrant(const uint8_t* bytes, int len, uint8_t claimMask);
-void clearGrant();
-bool grantLoaded();
-uint32_t grantsServed();
-uint32_t claimsSent();
-uint32_t lastClaimUs();
+// Ramka, ktora przerwanie wysle na najblizszy grant 01 13 dla `unit`. Dopoki
+// jest zaladowana, na kazde 18 10 01 15 zglaszamy sie maska `claimMask`
+// (sumowana bitowo OR ze wszystkimi gotowymi jednostkami).
+void loadGrant(uint8_t unit, const uint8_t* bytes, int len, uint8_t claimMask);
+void clearGrant(uint8_t unit);
+void clearAllGrants();
+bool grantLoaded(uint8_t unit);
+bool anyGrantLoaded();
+uint32_t grantsServed(uint8_t unit);
+uint32_t claimsSent(uint8_t unit);
+uint32_t lastClaimUs(uint8_t unit);
 
 // --- SLAVE BREAK ---
 // Gdy magistrala jest bezczynna, master trzyma na DATA fale ~8 ms poziomu

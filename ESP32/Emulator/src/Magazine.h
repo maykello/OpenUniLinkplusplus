@@ -65,6 +65,14 @@ inline uint32_t computeDiscId(uint8_t disc) {
     return h;
 }
 
+inline uint32_t computeDiscIdForUnit(uint8_t unit, uint8_t disc) {
+    uint32_t h = computeDiscId(disc);
+    if (unit != 0) {
+        h = (h ^ (uint32_t)(0xA5u + unit * 17u)) * 16777619u;
+    }
+    return h;
+}
+
 inline uint8_t discNumberByte(uint8_t disc) {
     return UnilinkFrame::encodeDiscNibble(disc);
 }
@@ -109,9 +117,9 @@ inline void buildDiscInfoData(uint8_t disc, uint8_t trackCount,
     d[3] = UnilinkFrame::discHighNibble(disc, 0x00);
 }
 
-uint16_t presenceMap();
-void     buildDiscInfo(uint8_t disc, uint8_t* d);
-void     buildDiscId(uint8_t disc, bool discChangeVariant, uint8_t& cmd2, uint8_t* d);
+uint16_t presenceMap(uint8_t unit);
+void     buildDiscInfo(uint8_t unit, uint8_t disc, uint8_t* d);
+void     buildDiscId(uint8_t unit, uint8_t disc, bool discChangeVariant, uint8_t& cmd2, uint8_t* d);
 
 } // namespace Magazine
 
