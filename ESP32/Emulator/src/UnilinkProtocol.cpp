@@ -12,7 +12,6 @@
 #include "Config.h"
 #include "Diagnostics.h"
 #include "Magazine.h"
-#include "MultiTestLogger.h"
 #include "UnilinkBus.h"
 #include "UnilinkFrame.h"
 #include <Preferences.h>
@@ -67,7 +66,6 @@ unsigned long          s_lastFrameMs      = 0;
 volatile unsigned long s_lastAnyOwnPingMs = 0;
 bool                   s_silentReported   = false;
 unsigned long          s_lastStatMs       = 0;
-uint8_t                s_statLogDiv       = 0;
 
 // ---------------------------------------------------------------------------
 // Pomocnicze wyszukiwanie jednostek
@@ -167,8 +165,6 @@ void adoptAddress(uint8_t unit, uint8_t addr, uint8_t appointCmd2, unsigned long
     if (appointCmd2 != 0 && (appointCmd2 & 0xF0) != 0x10) {
         Serial.printf(">> [WARN] ZM%u nietypowy gorny nibbel appoint CMD2=0x%02X!\n",
                       (unsigned)(unit + 1), appointCmd2);
-        MultiTestLogger::logEvent("WARN ZM%u unexpected appoint cmd2=0x%02X",
-                                  (unsigned)(unit + 1), appointCmd2);
     }
 
     clearPendingTx(unit);
@@ -180,8 +176,6 @@ void adoptAddress(uint8_t unit, uint8_t addr, uint8_t appointCmd2, unsigned long
 
     Serial.printf(">> ZM%u adres 0x%02X (%s), cmd2=0x%02X -> maska 0x%02X -> rejestracja 0x30\n",
                   (unsigned)(unit + 1), addr, how, appointCmd2, u.claimMask);
-    MultiTestLogger::logEvent("ADOPT ZM%u addr=0x%02X how=%s cmd2=0x%02X mask=0x%02X",
-                              (unsigned)(unit + 1), addr, how, appointCmd2, u.claimMask);
 }
 
 void onBusReset(unsigned long now)
@@ -208,7 +202,6 @@ void onBusReset(unsigned long now)
     clearAllPendingTx();
 
     Diagnostics::recordNote("RESET");
-    MultiTestLogger::logEvent("BUS_RESET 18 10 01 00 (wasAppointed=%d)", wasAnyAppointed ? 1 : 0);
 
     if (wasAnyAppointed) {
         Serial.println(">> Radio: reset magistrali (18 10 01 00) — ponowne discovery");
@@ -249,9 +242,6 @@ void maybeSendMagic(const Frame& f, unsigned long now, bool partialJoin)
             for (uint8_t i = 0; i < NUM_CHANGERS; ++i) s_units[i].nvsAddr = 0;
         }
         Diagnostics::recordFrame("TX", magic, sizeof(magic));
-        MultiTestLogger::logFrame("TX", magic, sizeof(magic));
-        MultiTestLogger::logEvent("MAGIC 10 18 04 00 (partial=%d streak=%u)",
-                                  partialJoin ? 1 : 0, (unsigned)s_magicStreak);
         Serial.printf(">> 01 11 (%s): zglaszam sie (10 18 04 00), proba %u\n",
                       partialJoin ? "brak 2. zmieniarki" : "bez przydzialu", s_magicStreak);
     }
@@ -263,7 +253,6 @@ void stopByRadio(uint8_t unit, const char* why)
     const MechState ms = CdChanger::mechState(unit);
     if (ms == MechState::Init || ms == MechState::Idle) return;
     Serial.printf(">> ZM%u stop odtwarzania (%s)\n", (unsigned)(unit + 1), why);
-    MultiTestLogger::logEvent("STOP ZM%u (%s)", (unsigned)(unit + 1), why);
     CdChanger::sleep(unit);
     clearPendingTx(unit);
 }
@@ -340,9 +329,11 @@ void handleCommand(uint8_t unit, const Frame& f, unsigned long now)
 {
     VirtualUnit& u = s_units[unit];
     const uint8_t c1 = f.data[2];
-    const uint8_t c2 = f.data[3];
 
-    if (c1 != 0x84) {
+    const bool isControlCmd = (c1 == 0x20 || c1 == 0x24 || c1 == 0x25 || c1 == 0x26 ||
+                               c1 == 0x27 || c1 == 0x28 || c1 == 0x29 || c1 == 0x34 ||
+                               c1 == 0x35 || c1 == 0x36 || c1 == 0xB0);
+    if (isControlCmd) {
         deselectOtherUnits(unit, "inna zmieniarka otrzymala komende");
         const bool wasSelected = u.selected;
         u.selected = true;
@@ -356,8 +347,6 @@ void handleCommand(uint8_t unit, const Frame& f, unsigned long now)
             u.displayYielded = false;
             u.shown.valid    = false;
         }
-        MultiTestLogger::logEvent("CMD ZM%u (0x%02X) c1=0x%02X c2=0x%02X",
-                                  (unsigned)(unit + 1), (unsigned)u.myAddr, c1, c2);
     }
 
     switch (c1) {
@@ -417,7 +406,6 @@ void recordEdges(const Frame& f)
     if (!UnilinkBus::pcntActive()) return;
     const uint8_t e[6] = { f.pcntEdges, f.isrEdges, f.glitchEdges, f.spikeEdges, f.maxLatUs, f.minGapUs };
     Diagnostics::recordFrame("EDGE", e, sizeof(e));
-    MultiTestLogger::logFrame("EDGE", e, sizeof(e));
 }
 
 void serviceSlowEdges(unsigned long now)
@@ -440,25 +428,21 @@ void handleFrame(const Frame& f, unsigned long now)
 {
     if (f.broken) {
         Diagnostics::recordFrame("CUT", f.data, f.len);
-        MultiTestLogger::logFrame("CUT", f.data, f.len);
         recordEdges(f);
         s_stat.bad++;
         return;
     }
     if (UnilinkFrame::validate(f.data, f.len) != UnilinkFrame::ValidateResult::Ok) {
         Diagnostics::recordFrame("BAD", f.data, f.len);
-        MultiTestLogger::logFrame("BAD", f.data, f.len);
         s_stat.bad++;
         return;
     }
     s_lastFrameMs    = now;
     s_silentReported = false;
     Diagnostics::recordFrame(f.recovered ? "FIX" : "RX", f.data, f.len);
-    MultiTestLogger::logFrame(f.recovered ? "FIX" : "RX", f.data, f.len);
     if (f.recovered) recordEdges(f);
     if (f.replyLen) {
         Diagnostics::recordFrame("TX", f.reply, f.replyLen);
-        MultiTestLogger::logFrame("TX", f.reply, f.replyLen);
     }
 
     const uint8_t rad = f.data[0];
@@ -506,7 +490,6 @@ void handleFrame(const Frame& f, unsigned long now)
             r[4] = UnilinkFrame::parity1(r[0], r[1], r[2], r[3]);
             if (UnilinkBus::respond(f, r, sizeof(r))) {
                 Diagnostics::recordFrame("TX", r, sizeof(r));
-                MultiTestLogger::logFrame("TX", r, sizeof(r));
             }
         }
         s_stat.pings++;
@@ -540,7 +523,6 @@ void handleFrame(const Frame& f, unsigned long now)
             const int n = buildDisplayFrame(u, fr, key);
             if (UnilinkBus::respond(f, fr, n)) {
                 Diagnostics::recordFrame("TX", fr, n);
-                MultiTestLogger::logFrame("TX", fr, n);
                 s_units[u].shown = key;
                 if (s_units[u].shown.seconds != 0xFF) s_units[u].lastTimeFrameMs = now;
             }
@@ -585,15 +567,10 @@ void handleFrame(const Frame& f, unsigned long now)
             u.anyoneAttempts++;
             s_lastAnyoneUnit = (int8_t)candidate;
             Diagnostics::recordFrame("TX", info, sizeof(info));
-            MultiTestLogger::logFrame("TX", info, sizeof(info));
-            MultiTestLogger::logEvent("ANYONE reply ZM%u (attempt=%u)",
-                                      (unsigned)(candidate + 1), (unsigned)u.anyoneAttempts);
             Serial.printf(">> ANYONE?: zglaszam zmieniarke ZM%u (10 30 8C, proba %u)\n",
                           (unsigned)(candidate + 1), (unsigned)u.anyoneAttempts);
             if (u.anyoneAttempts >= 4) {
                 u.discoveryRejected = true;
-                MultiTestLogger::logEvent("WARN ZM%u brak appoint po %u probach -> wstrzymuje zglaszanie",
-                                          (unsigned)(candidate + 1), (unsigned)u.anyoneAttempts);
                 Serial.printf(">> [WARN] ZM%u nie dostala appoint po %u probach — wstrzymuje\n",
                               (unsigned)(candidate + 1), (unsigned)u.anyoneAttempts);
             }
@@ -624,7 +601,6 @@ void handleFrame(const Frame& f, unsigned long now)
         buildDeviceInfo(rad, info);
         if (UnilinkBus::respond(f, info, sizeof(info))) {
             Diagnostics::recordFrame("TX", info, sizeof(info));
-            MultiTestLogger::logFrame("TX", info, sizeof(info));
         }
         adoptAddress((uint8_t)target, rad, c2, now, "appoint");
         s_units[target].appointConfirmed = true;
@@ -671,7 +647,6 @@ void handleFrame(const Frame& f, unsigned long now)
         } else if (c1 == 0x87 && (tad == ADDR_MASTER || tad == 0x11)) {
             if ((c2 & 0x03) != 0x03) {
                 Serial.printf(">> Radio wylaczone (87 %02X)\n", c2);
-                MultiTestLogger::logEvent("POWER_OFF 87 %02X", c2);
                 s_radioAnnouncedOff = true;
                 for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
                     s_units[i].selected = false;
@@ -679,7 +654,6 @@ void handleFrame(const Frame& f, unsigned long now)
                 }
             } else {
                 Serial.printf(">> Radio wlaczone (87 %02X)\n", c2);
-                MultiTestLogger::logEvent("POWER_ON 87 %02X", c2);
                 s_radioAnnouncedOff = false;
                 for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
                     CdChanger::wake(i);
@@ -687,8 +661,6 @@ void handleFrame(const Frame& f, unsigned long now)
             }
         } else if (fromMaster && c1 == 0xF0) {
             const int idx = findAppointedByAddr(c2);
-            MultiTestLogger::logEvent("SOURCE_F0 target=0x%02X -> %s%d",
-                                      c2, (idx >= 0) ? "ZM" : "OTHER(", (idx >= 0) ? (idx + 1) : 0);
             if (idx >= 0) {
                 const uint8_t uIdx = (uint8_t)idx;
                 deselectOtherUnits(uIdx, "radio wybralo inna wirtualna zmieniarke (F0)");
@@ -753,13 +725,11 @@ void updateBusOn(unsigned long now)
                 CdChanger::wake(i);
             }
             Diagnostics::recordNote("BUSON");
-            MultiTestLogger::logEvent("BUS_ON = 1");
             Serial.println("=== BUS_ON = 1 ===");
         } else {
             s_busOffSinceMs   = now;
             s_sessionAtBusOff = anyUnitAppointed() && anyUnitSelected();
             Diagnostics::recordNote("BUSOF");
-            MultiTestLogger::logEvent("BUS_ON = 0 (sessionAtBusOff=%d)", s_sessionAtBusOff ? 1 : 0);
             for (uint8_t i = 0; i < NUM_CHANGERS; ++i) {
                 VirtualUnit& u = s_units[i];
                 u.selected = false;
@@ -846,9 +816,6 @@ void serviceHealth(unsigned long now)
             if (u.appointed && (now - u.lastOwnPingMs) > RADIO_FORGOT_US_MS) {
                 Serial.printf(">> Radio nie pinguje ZM%u (0x%02X) od %lus -> ponowne nasluchiwanie\n",
                               (unsigned)(i + 1), (uint8_t)u.myAddr, (now - u.lastOwnPingMs) / 1000);
-                MultiTestLogger::logEvent("FORGOT ZM%u addr=0x%02X after %lus",
-                                          (unsigned)(i + 1), (uint8_t)u.myAddr,
-                                          (now - u.lastOwnPingMs) / 1000);
                 const uint8_t old = u.myAddr;
                 u.appointed       = false;
                 u.selected        = false;
@@ -890,15 +857,6 @@ void serviceStats(unsigned long now)
                       CdChanger::disk(NUM_CHANGERS > 1 ? 1 : 0), CdChanger::track(NUM_CHANGERS > 1 ? 1 : 0),
                       CdChanger::minutes(NUM_CHANGERS > 1 ? 1 : 0), CdChanger::seconds(NUM_CHANGERS > 1 ? 1 : 0),
                       (unsigned)u1.txQueue.size());
-
-        if (++s_statLogDiv >= 5) { // co 10 s podsumowanie do pliku testowego
-            s_statLogDiv = 0;
-            MultiTestLogger::logEvent("STAT rx=%lu ping=%u p15=%u clm=%u grt=%u brk=%u/%u bad=%u fix=%lu | ZM1=%s0x%02X%s(m%02X) ZM2=%s0x%02X%s(m%02X)",
-                                      (unsigned long)bs.frames, s_stat.pings, s_stat.poll15, s_stat.claims, s_stat.grants,
-                                      s_stat.breaks, s_stat.breakNoPoll, s_stat.bad, (unsigned long)bs.recovered,
-                                      u0.appointed ? "" : "!", u0.appointed ? (uint8_t)u0.myAddr : u0.nvsAddr, u0.selected ? "*" : "", u0.claimMask,
-                                      u1.appointed ? "" : "!", u1.appointed ? (uint8_t)u1.myAddr : u1.nvsAddr, u1.selected ? "*" : "", u1.claimMask);
-        }
     }
     s_stat = ProtoStats{};
 }
@@ -972,8 +930,6 @@ void writeAddresses()
         u.savedAlloc = true;
         Serial.printf("[NVS] ZM%u zapisano adres 0x%02X (maska 0x%02X)\n",
                       (unsigned)(i + 1), addr, mask);
-        MultiTestLogger::logEvent("NVS_SAVE ZM%u addr=0x%02X mask=0x%02X",
-                                  (unsigned)(i + 1), addr, mask);
     }
 }
 
@@ -1018,11 +974,7 @@ void begin()
                 u.nvsAddr = u.savedAddr;
                 Serial.printf("[Unilink] ZM%u adres z NVS: 0x%02X (maska 0x%02X)\n",
                               (unsigned)(i + 1), u.nvsAddr, u.claimMask);
-                MultiTestLogger::logEvent("NVS_LOAD ZM%u addr=0x%02X mask=0x%02X",
-                                          (unsigned)(i + 1), u.nvsAddr, u.claimMask);
             }
-        } else {
-            MultiTestLogger::logEvent("NVS_LOAD ZM%u brak zapisanego adresu", (unsigned)(i + 1));
         }
     }
     xTaskCreatePinnedToCore(busTask, "unilink", UNILINK_TASK_STACK, nullptr,

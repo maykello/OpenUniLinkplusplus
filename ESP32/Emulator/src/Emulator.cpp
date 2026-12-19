@@ -18,7 +18,6 @@
 #include "AudioPlayer.h"
 #include "CdChanger.h"
 #include "Config.h"
-#include "MultiTestLogger.h"
 #include "UnilinkBus.h"
 #include "UnilinkProtocol.h"
 #include "UsbDrive.h"
@@ -49,7 +48,6 @@ static void powerOff()
     CdChanger::persistNow();
     UnilinkProtocol::persistNow();
     if (Serial.hasCrashSnapshot()) Serial.dumpCrashLog();
-    MultiTestLogger::flushNow();
     audioSaveIndexIfPending();
     Serial.flush();
     delay(100);
@@ -92,7 +90,6 @@ void setup()
 
     Serial.begin(921600);
     Serial.println("--- Sony Unilink: emulator 2 zmieniarek CD + audio z USB ---");
-    MultiTestLogger::begin();
 
     // Magistrala startuje zanim ruszy cokolwiek wolnego: radio robi discovery
     // ~1-2 s po wlaczeniu i zmieniarka musi juz wtedy odpowiadac.
@@ -137,7 +134,6 @@ void loop()
             if (Serial.hasCrashSnapshot()) {
                 Serial.dumpCrashLog();
             }
-            MultiTestLogger::flushNow();
             audioSaveIndexIfPending();
         }
         if (off >= BUS_OFF_SUICIDE_DELAY_MS) {
@@ -155,7 +151,6 @@ void loop()
     if (flashOk && Serial.hasCrashSnapshot() && usbDriveIsMounted()) {
         Serial.dumpCrashLog();
     }
-    MultiTestLogger::service(UnilinkProtocol::busActive(), flashOk);
     CdChanger::servicePersist(flashOk);
     UnilinkProtocol::servicePersist(flashOk);
 

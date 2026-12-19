@@ -23,13 +23,13 @@ Sprzętowy i programowy emulator zmieniarki CD podłączany do magistrali Sony U
 
 ## Co to robi
 
-Emulator udaje przed radiem oryginalną zmieniarkę płyt CD Sony (grupa adresowa `0x30`, zazwyczaj przydzielany adres `0x31`). Zamiast płyt odtwarza pliki audio z pendrive'a USB podpiętego do portu USB-OTG płytki **ESP32-S3 (N16R8)** i wysyła dźwięk przez I2S do przetwornika **PCM5102A**.
+Emulator udaje przed radiem **dwie oryginalne zmieniarki płyt CD Sony** jednocześnie (grupa adresowa `0x30`, zazwyczaj przydzielane adresy `0x31` i `0x32` — na radiu widoczne kolejno jako **`CD2`** i **`CD3`** pod przyciskiem `MODE`, bez potrzeby stosowania fizycznego selektora źródeł `XA-C30`). Zamiast płyt odtwarza pliki audio z pendrive'a USB podpiętego do portu USB-OTG płytki **ESP32-S3 (N16R8)** i wysyła dźwięk przez I2S do przetwornika **PCM5102A**.
 
 Podstawowe funkcje:
-- Obsługa do 14 płyt (`CD01`..`CD14`), do 99 utworów na płytę, formaty `.mp3`, `.wav`, `.flac`, `.aac`.
-- Sterowanie z panelu radia: zmiana utworu (`0x26`/`0x27`), zmiana płyty (`0x28`/`0x29`), bezpośredni wybór płyty/utworu (`0xB0`), przewijanie w utworze FF/REW (`0x24`/`0x25` + `0x08 0x00`), tryby Repeat/Shuffle/Intro (`0x34`/`0x35`/`0x36`).
+- Emulacja 2 niezależnych zmieniarek (`ZM1` -> `CD2`, `ZM2` -> `CD3`): łącznie do **28 płyt** (po 14 płyt na zmieniarkę: `ZM1CD01`..`ZM1CD14` oraz `ZM2CD01`..`ZM2CD14`), do 99 utworów na płytę, formaty `.mp3`, `.wav`, `.flac`, `.aac`.
+- Sterowanie z panelu radia: przełączanie zmieniarek przyciskiem `MODE` (`18 10 F0 3X`), zmiana utworu (`0x26`/`0x27`), zmiana płyty (`0x28`/`0x29`), bezpośredni wybór płyty/utworu (`0xB0`), przewijanie w utworze FF/REW (`0x24`/`0x25` + `0x08 0x00`), tryby Repeat/Shuffle/Intro (`0x34`/`0x35`/`0x36`).
 - Wysyłanie nazw płyt i utworów przez CD-Text (wariant 6-znakowy `0xD2`/`0xDA`/`0xD7` dla CDX-M670 oraz pola 8-znakowe `0xC9`/`0xD9` na żądanie).
-- Pamięć ostatniej płyty, utworu, sekundy odtwarzania i przydzielonego adresu w NVS.
+- Niezależna pamięć w NVS dla każdej zmieniarki: ostatnia płyta, utwór, sekunda odtwarzania oraz przydzielony adres i maska arbitrażu.
 - Automatyczne włączanie z linii `BUS_ON` radia i całkowite odcięcie zasilania po wyłączeniu radia.
 - Obsługa hot-plug pendrive'a oraz wyświetlanie błędów sprzętowych i dyskowych na ekranie radia.
 
@@ -117,7 +117,7 @@ Odbiór i nadawanie na magistrali UniLink są odizolowane od dekodowania audio, 
   - Wywoływane na zboczu narastającym `PIN_CLOCK` (czas bitu ~125 us).
   - Umieszczone w IRAM (`ESP_INTR_FLAG_IRAM`), dzięki czemu działa również podczas zapisów do Flash (NVS/LittleFS), gdy zwykłe zadania FreeRTOS są zatrzymane.
   - Zbiera bity do ramek 6-, 11- lub 16-bajtowych i przekazuje je do zadania protokołu przez statyczny bufor pierścieniowy (32 sloty) i powiadomienie `vTaskNotifyGiveFromISR`.
-  - Obsługuje szybką ścieżkę (fast-path) bezpośrednio w przerwaniu: odpowiada na pingi (`01 12`), zgłoszenia arbitrażu (`01 15` -> ramka `82 <maska>`) oraz wysyła przygotowaną ramkę na grant (`01 13`).
+  - Obsługuje wieloslotową szybką ścieżkę (fast-path) bezpośrednio w przerwaniu dla obu wirtualnych zmieniarek: odpowiada na pingi (`01 12`) każdego przydzielonego adresu, na poll arbitrażu (`01 15`) składa maski gotowych zmieniarek operacją bitowego `OR` (`82 <maska>`, np. `0x04 | 0x08 = 0x0C`) oraz wysyła przygotowaną ramkę na grant (`01 13`) właściwej zmieniarki.
 - **Zadanie `unilink` (Core 1, priorytet 20, stos 8192 B):**
   - Prowadzi sesję z radiem (`UnilinkProtocol.cpp`), buduje ramki (`UnilinkFramesTx.cpp`, `UnilinkDisplayText.cpp`), kolejkuje nadawanie i wykonuje Slave Break (`UnilinkScheduler.cpp`, `TxQueue.cpp`) oraz steruje logiką zmieniarki (`CdChanger.cpp`).
 - **Zadanie `audio_dec` (Core 0, priorytet 2, stos 8192 B):**
@@ -141,12 +141,12 @@ Zabezpieczenia warstwy fizycznej w `UnilinkBus.cpp`:
 - **Diagnostyka sprzętowa:** licznik impulsów `PCNT` na `GPIO 5` zlicza zbocza niezależnie od CPU (pozwala odróżnić zbocze zgubione przez ISR od braku zbocza na pinie), a `MCPWM0` capture mierzy opóźnienie wejścia w ISR w mikrosekundach.
 
 Przebieg sesji:
-1. **Discovery i przydział adresu:** na rozgłoszenie `18 10 01 02` (ANYONE?) emulator odpowiada ramką `10 30 8C ...`. Radio przydziela adres ramką `3X 10 02 YY` (zwykle `0x31`), co emulator potwierdza ramką `10 3X 8C ...`, wysyła rejestrację `30 3X 70 A0` i `30 3X 70 10` oraz zapisuje adres i maskę arbitrażu w NVS.
-2. **Szybkie wznowienie z NVS:** po ponownym uruchomieniu emulator od razu nasłuchuje pingów na zapamiętanym adresie, bo radio po starcie często pinguje znaną zmieniarkę bez powtarzania discovery.
-3. **Dołączanie w trakcie pracy (Late Join):** jeśli zmieniarka nie ma przydzielonego adresu i usłyszy `18 10 01 11`, wysyła ramkę `10 18 04 00`, po czym radio robi ponowne discovery.
-4. **Pingi:** radio i procesor ekranu (`0x14`) cyklicznie wysyłają `3X 10/14 01 12` (co ok. 2.5 s). Przerwanie odpowiada od razu bajtem statusu mechanizmu.
-5. **Slave Break i arbitraż:** gdy zmieniarka chce wysłać własną ramkę (czas `0x90`, status `0xC0`, CD-Text, mapę magazynka `0x95`, info płyty `0x97`, DiscID `0xC5`/`0xD5`), czeka na bezczynną falę na linii `DATA` (~8 ms stan dominujący / ~8 ms recesywny), po 2 ms fazy recesywnej ściąga `DATA` na 3 ms. Radio wysyła `18 10 01 15`, ISR odpowiada ramką `82 <maska>`, radio daje grant `3X 10/14 01 13`, a ISR nadaje przygotowaną ramkę. Jeśli w trakcie impulsu Break radio ruszy z zegarem, ISR natychmiast zwalnia linię `DATA`.
-6. **Priorytety nadawania (`TxQueue`):** statyczna kolejka 16-elementowa (bez alokacji ze sterty). Najpierw idą ramki protokołowe (status/rejestracja, `0x9C`, DiscID `0xC5`/`0xD5`, magazynek `0x95`/`0x97`, ikony `0x94`), potem ramka ekranu (`0xC0` / `0x90` / `0x8E`), a między tickami czasu segmenty CD-Text.
+1. **Discovery i przydział adresów:** na pierwsze rozgłoszenie `18 10 01 02` (ANYONE?) odpowiada `ZM1` ramką `10 30 8C ...`, dostaje `31 10 02 14` (adres `0x31`, maska `0x04`), potwierdza `10 31 8C ...` i wysyła rejestrację `30 31 70 A0` / `30 31 70 10`. Po zamknięciu przydziału (`18 10 01 04`) radio samo wysyła kolejne `18 10 01 02`, na które odpowiada `ZM2` i dostaje `32 10 02 18` (adres `0x32`, maska `0x08`), po czym rejestruje się analogicznie w `0x30`. Oba adresy i maski są zapisywane w NVS.
+2. **Szybkie wznowienie z NVS:** po ponownym uruchomieniu emulator od razu nasłuchuje pingów i ramek `F0` na obu zapamiętanych adresach (`0x31` i `0x32`), dzięki czemu radio wchodzi bezpośrednio na ostatnio używaną zmieniarkę bez ponownego discovery.
+3. **Dołączanie w trakcie pracy (Late Join):** jeśli brakuje przydzielonego adresu i przychodzi `18 10 01 11`, emulator wysyła ramkę `10 18 04 00`, po czym radio wykonuje ponowne discovery.
+4. **Pingi:** radio i procesor ekranu (`0x14`) cyklicznie wysyłają `3X 10/14 01 12` do każdej ze zmieniarek (co ok. 3.1 s per zmieniarka). Przerwanie odpowiada od razu bajtem statusu mechanizmu danej jednostki.
+5. **Slave Break i arbitraż:** gdy którakolwiek ze zmieniarek ma ramkę do wysłania (czas `0x90`, status `0xC0`, CD-Text, mapę magazynka `0x95`, info płyty `0x97`, DiscID `0xC5`/`0xD5`), czeka na bezczynną falę na linii `DATA` (~8 ms stan dominujący / ~8 ms recesywny), po 2 ms fazy recesywnej ściąga `DATA` na 3 ms. Radio wysyła `18 10 01 15`, ISR odpowiada ramką `82 <maska>` (suma bitowa `OR` masek gotowych jednostek), radio daje grant `3X 10/14 01 13`, a ISR nadaje przygotowaną ramkę danej jednostki. Jeśli w trakcie impulsu Break radio ruszy z zegarem, ISR natychmiast zwalnia linię `DATA`.
+6. **Priorytety nadawania (`TxQueue`):** każda wirtualna zmieniarka ma własną statyczną kolejkę 16-elementową (bez alokacji ze sterty). Najpierw idą ramki protokołowe (status/rejestracja, `0x9C`, DiscID `0xC5`/`0xD5`, magazynek `0x95`/`0x97`, ikony `0x94`), potem ramka ekranu (`0xC0` / `0x90` / `0x8E`), a między tickami czasu segmenty CD-Text.
 
 ### Wirtualna zmieniarka i sterowanie
 
@@ -170,13 +170,13 @@ Obsługa przycisków i trybów:
   - `Off` - gra kolejne utwory i niepuste płyty, zatrzymuje się po ostatnim utworze ostatniej płyty,
   - `One` - powtarza bieżący utwór,
   - `All` - zapętla całą listę płyt.
-- **Przełączenie źródła / wyłączenie radia:** ramka `0xF0` na inne źródło lub `0x87` (radio off) zatrzymuje audio (`CdChanger::sleep()`) i zapamiętuje sekundę do wznowienia.
+- **Przełączenie źródła / zmieniarki / wyłączenie radia:** ramka `18 10 F0 3X` przełącza aktywną wirtualną zmieniarkę (usypia poprzednią z zapamiętaniem jej płyty/utworu/sekundy i wznawia wybraną na wspólnym dekoderze `AudioPlayer`), natomiast `F0` na inne źródło lub `0x87` (radio off) zatrzymuje audio (`CdChanger::sleep()`).
 
 ### CD-Text i komunikaty błędów na ekranie
 
 Nazwy trafiające na wyświetlacz przechodzą przez `CdText::sanitizeAscii()`:
 - Dla utworu: obcinane jest rozszerzenie pliku (`.mp3`, `.wav`, `.flac`, `.aac` itp.) oraz początkowy prefiks numeryczny (np. `01 - Comfortably Numb.mp3` -> `Comfortably Numb`).
-- Dla płyty: tekst po kropce z nazwy folderu (np. `CD02.Pink Floyd` -> `Pink Floyd`; jeśli folder nazywa się samo `CD02`, wyświetla się `CD02`).
+- Dla płyty: tekst po kropce z nazwy folderu (np. `ZM1CD02.Pink Floyd` -> `Pink Floyd`; jeśli folder nazywa się samo `ZM1CD02`, wyświetla się `ZM1CD02`).
 - Polskie znaki UTF-8 (`ą ć ę ł ń ó ś ź ż`) są zamieniane na ASCII, znaki `_` na spacje, wielokrotne spacje są redukowane, a pozostałe znaki spoza ASCII `0x20..0x7E` są usuwane.
 
 Dla CDX-M670 tekst wysyłany jest w ramkach 6-znakowych (`0xD2` dla utworu, `0xDA` dla płyty, maksymalnie 12 znaków na nazwę - dwie ramki po 6 znaków, zakończone znacznikiem `0xD7`) w 3-etapowej sekwencji flag przy numerze płyty (`0x8 -> 0xB -> 0xA`) zgodnej ze sniffem oryginalnej zmieniarki. Na zapytania `0x84 0xD9` obsługiwany jest także klasyczny wariant 8-znakowy (`0xC9`/`0xD9`, `0xCD`/`0xDD`).
@@ -191,7 +191,7 @@ Jeśli wystąpi błąd, emulator przechodzi w tryb wyświetlania błędu (nazwa 
 - `USB FAIL` - błąd inicjalizacji stosu USB Host
 - `NO PENDRIVE` - brak podłączonego pendrive'a (po 8 s od startu)
 - `FAT32 ERR` - pendrive podłączony, ale nie udało się zamontować FAT32
-- `NO TRACKS` - brak plików audio w folderach `CD01`..`CD14`
+- `NO TRACKS` - brak plików audio w folderach `ZM1CD01`..`ZM2CD14`
 - `EMPTY CD` - wybrana płyta jest pusta
 - `BAD FILE` - błąd otwarcia lub dekodowania pliku
 
@@ -217,24 +217,29 @@ Struktura katalogów:
 
 ```text
 PENDRIVE/
-├── CD01/
+├── ZM1CD01/
 │   ├── 01 - Pierwszy utwor.mp3
 │   ├── 02 - Drugi utwor.flac
 │   └── 03 - Trzeci utwor.wav
-├── CD02.Pink Floyd/
+├── ZM1CD02.Pink Floyd/
 │   ├── 01. Time.mp3
 │   └── 02. Money.mp3
 ...
-└── CD14.Dodatkowa plyta/
-    └── Utwor.aac
+├── ZM1CD14.Ostatnia plyta ZM1/
+│   └── Utwor.aac
+├── ZM2CD01.Mike Oldfield/
+│   └── 01. Moonlight Shadow.mp3
+...
+└── ZM2CD14.Ostatnia plyta ZM2/
+    └── Utwor.mp3
 ```
 
 Zasady nazewnictwa:
-- Katalogi muszą nazywać się `CD01`..`CD14` lub `CD01.Etykieta`..`CD14.Etykieta` (wielkość liter `CD`/`cd` nie ma znaczenia).
-- Po dwóch cyfrach dopuszczalna jest wyłącznie kropka (np. folder `CD01backup` zostanie zignorowany).
+- Katalogi muszą nazywać się `ZM1CD01`..`ZM1CD14` (pierwsza zmieniarka, `CD2` na radiu) oraz `ZM2CD01`..`ZM2CD14` (druga zmieniarka, `CD3` na radiu), opcjonalnie z etykietą po kropce, np. `ZM2CD01.Rock` (wielkość liter `ZM`/`CD` nie ma znaczenia; akceptowany jest też wariant `ZM01CD01`).
+- Po numerze płyty dopuszczalna jest wyłącznie kropka (np. folder `ZM1CD01backup` zostanie zignorowany).
 - Obsługiwane rozszerzenia plików: `.mp3`, `.wav`, `.flac`, `.aac`.
 - Pliki w katalogu są sortowane alfabetycznie (bez rozróżniania wielkości liter) do limitu 99 plików na folder.
-- Indeks płyt i utworów jest trzymany w pamięci PSRAM (podwójny bufor) oraz cachowany w wewnętrznej pamięci Flash ESP32 (LittleFS, plik `/unilink_index.dat`). Przy kolejnym starcie emulator sprawdza liczbę wolnych klastrów FAT32 pendrive'a - jeśli się zgadza, wczytuje gotowy indeks z LittleFS zamiast skanować katalogi od zera.
+- Indeks płyt i utworów dla obu zmieniarek jest trzymany w pamięci PSRAM (podwójny bufor, ~766 KB) oraz cachowany w wewnętrznej pamięci Flash ESP32 (LittleFS, plik `/unilink_index.dat`, format `UNILINK_INDEX_V4`). Przy kolejnym starcie emulator sprawdza liczbę wolnych klastrów FAT32 pendrive'a - jeśli się zgadza, wczytuje gotowy indeks z LittleFS zamiast skanować katalogi od zera.
 
 ## Diagnostyka i CrashLog
 

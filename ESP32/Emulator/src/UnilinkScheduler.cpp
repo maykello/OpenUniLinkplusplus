@@ -4,7 +4,6 @@
 #include "UnilinkProtocolInternal.h"
 #include "Config.h"
 #include "Diagnostics.h"
-#include "MultiTestLogger.h"
 
 namespace UnilinkProtocol {
 namespace detail {
@@ -122,7 +121,6 @@ void maybeBreak(unsigned long now)
         s_noWaveStreak      = 0;
         s_stat.breaks++;
         Diagnostics::recordNote("BREAK");
-        MultiTestLogger::logFrame("BREAK", nullptr, 0);
     } else if (r == UnilinkBus::BreakResult::Busy) {
         s_nextBreakMs = after + BREAK_RETRY_BUSY_MS;
     } else {

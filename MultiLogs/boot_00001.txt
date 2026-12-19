@@ -1,0 +1,8 @@
+===== MULTI-CHANGER TEST LOG =====
+File:        /MultiLogs/boot_00001.txt
+NUM_CHANGERS:2  MAX_DISC:14
+ESP Reset:   POWERON
+==================================
+[    207] EVT: BOOT start (buf=256 KB, NUM_CHANGERS=2)
+[    208] EVT: NVS_LOAD ZM1 addr=0x31 mask=0x04
+[    208] EVT: NVS_LOAD ZM2 brak zapisanego adresu

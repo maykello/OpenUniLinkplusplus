@@ -147,11 +147,6 @@ constexpr const char* PREFS_NAMESPACE = "unilink";
 
 constexpr bool DEBUG_VERBOSE = false;
 
-// Tymczasowy, latwo usuwalny logger testowy dla pierwszej wersji 2 zmieniarek.
-// Zapisuje pelny przebieg magistrali z kazdego uruchomienia na pendrive USB
-// (/MultiLogs/boot_NNNNN.txt). Po testach ustaw 0 i usun MultiTestLogger.{h,cpp}.
-#define ENABLE_MULTI_TEST_LOGGER 1
-
 #include "Logger.h"
 #define Serial Logger
 
